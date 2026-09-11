@@ -209,6 +209,48 @@ def profil_predim(profil_gsa: str) -> tuple[str, str, str | None]:
         f"Aucune famille de sections connue pour le profil {profil_gsa!r}.")
 
 
+def famille_catalogue(profil_gsa: str) -> tuple[str | None, str | None]:
+    """Profil GSA -> (feuille catalogue, forme) pour une OPTIMISATION (chercher
+    des sections plus legeres) — deplacee ici depuis `appv2/server.py` le
+    08/09/2026 : `commun/opti/film/film_optimisation.py` (qui reproduit
+    l'algorithme d'optimisation HORS de l'appli) en avait besoin a son tour
+    pour detecter la famille de CHAQUE groupe au lieu d'un catalogue unique
+    code en dur — meme raison que le deplacement de `profil_predim` (01/09) :
+    plusieurs appelants independants de l'appli ont besoin de la MEME
+    resolution profil -> catalogue.
+
+    Ne LEVE JAMAIS (contrairement a `profil_predim`, pense pour la stabilite
+    d'UNE barre qui doit echouer fort) : `(None, None)` dit juste que ce
+    profil n'est pas optimisable par catalogue (forme ouverte saisie a la
+    main — I, cornieres... — memes limites que `ec3.geometrie`), a
+    l'appelant de decider quoi faire de cette famille plutot que de
+    faire echouer tout l'appel.
+
+    `feuille` : nom de fichier catalogue (`commun/catalogues.py::charger_catalogue`)
+    a explorer pour des sections plus legeres — None si aucun catalogue de la
+    meme categorie n'existe pour ce profil.
+    `forme` : 'CHS'/'RHS' quand les caracteristiques de cisaillement/torsion
+    des CANDIDATS peuvent etre reconstruites depuis leur geometrie catalogue
+    (memes formules que `ec3.caracteristiques`), None sinon (IPE/IPN/HE/HD :
+    catalogue disponible, mais seul le critere combine — contrainte normale —
+    est testable sur des candidats pas encore reanalyses par GSA ; sans objet
+    pour un appelant, comme `film_optimisation.py`, qui reanalyse CHAQUE
+    candidat par GSA et n'a donc jamais besoin de ces caracteristiques
+    reconstruites a la main)."""
+    parts = (profil_gsa or "").split()
+    if len(parts) >= 3 and parts[0] == "CAT":
+        nom = parts[2]
+        famille = next((f for f in FAMILLES_CLASSEUR if nom.upper().startswith(f)), None)
+        if famille is None:
+            return None, None
+        feuille = ONGLET_PREDIM.get(famille, famille)
+        return feuille, (feuille if feuille in ("CHS", "RHS") else None)
+    g = geometrie(profil_gsa)
+    if g is None or g["forme"] not in ("CHS", "RHS"):
+        return None, None
+    return g["forme"], g["forme"]
+
+
 def _mm(valeur, defaut: float = 0.0) -> float:
     """m -> mm (les CSV sont en SI ; le classeur et ce paquet travaillent en
     mm). Cellule vide -> `defaut`."""

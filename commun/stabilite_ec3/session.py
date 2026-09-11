@@ -92,10 +92,15 @@ def verifier_barre(entree: dict) -> dict:
         parametres = ParametresBarre(
             fy=fy,
             # les longueurs valent la portee par defaut, comme la formule
-            # '=Lo' des cellules G15:G17 du classeur
-            Lcr_y_m=_f(entree, "longueur_flambement_y_m", portee) or portee,
-            Lcr_z_m=_f(entree, "longueur_flambement_z_m", portee) or portee,
-            L_deversement_m=_f(entree, "longueur_deversement_m", portee) or portee,
+            # '=Lo' des cellules G15:G17 du classeur — PAS de `or portee` en
+            # plus : `_f` retombe deja sur `portee` quand la cle est ABSENTE
+            # (cf. son except), et un `or` supplementaire ecraserait aussi une
+            # longueur EXPLICITEMENT saisie a 0 (0.0 est fausse en Python) —
+            # bug constate le 08/09/2026 : taper 0 dans Lfy/Lfz/Ldev n'avait
+            # silencieusement aucun effet, la portee etait utilisee quand meme
+            Lcr_y_m=_f(entree, "longueur_flambement_y_m", portee),
+            Lcr_z_m=_f(entree, "longueur_flambement_z_m", portee),
+            L_deversement_m=_f(entree, "longueur_deversement_m", portee),
             k=K_DEVERSEMENT, kw=KW_DEVERSEMENT,
             classe_section=classe["classe"],
             # « sensible aux deformations par torsion » : defaut "oui" du

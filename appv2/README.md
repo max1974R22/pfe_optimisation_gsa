@@ -239,6 +239,14 @@ candidat n'est retenu que s'il passe :
 | **ELU** | toutes les barres du périmètre, sur toutes les permutations | `commun/criteres.py` (combiné, torsion, cisaillement — jamais von Mises : il demanderait les contraintes dérivées de GSA, non extraites ici) |
 | **ELS** | la structure entière — le taux affiché est le **maximum des critères ELS déclarés** (nœuds nommés) | `commun/els_noeuds.py::taux_max` |
 | **stabilité EC3** | **seulement si la case « prise en compte » de l'encadré Instabilité est cochée** | `commun/stabilite_ec3` (Python) |
+| **instabilité globale** (`instab_bar_X`) | chaînes d'éléments nommés, indépendantes des familles — **seulement si leur propre case « prendre en compte » est cochée** | `commun/stabilite_globale.py` |
+
+Les critères d'**instabilité globale** valent pour les DEUX onglets : renseignés
+et cochés, ils font partie du verdict d'un candidat (`app.js::verdictOptim`,
+`server.py::_CtxGlobal.etat_courant`), donc de la section recommandée par
+l'onglet Optimisation comme des sections retenues par l'Opt. globale. Ils ne
+sont vérifiés que sur les candidats qui passent déjà ELU et ELS — mêmes
+économies que la stabilité par barre.
 
 La case « prise en compte » (onglet **Critères**, encadré Instabilité) est le
 commutateur : **décochée, aucun classeur Excel n'est ouvert** et une section
@@ -284,6 +292,37 @@ Deux points qui font la justesse du résultat :
    décisif** — l'étude de sensibilité de `comparaison_modele/` mesure un facteur
    3,4 entre deux ordres sur le même treillis.
 
+**Algorithme « le plus sollicité d'abord »** (`server.py::_algo_plus_sollicite`) :
+même contrat, mais l'ordre n'est plus fixé sur la page — à chaque étape, la
+famille la plus proche de son seuil (ELU ou stabilité par barre) est réduite
+d'une section, puis toute la structure est réévaluée pour retrouver le nouvel
+endroit le plus sollicité.
+
+**Algorithme « génétique »** (`server.py::_algo_genetique`) : contrairement aux
+deux algorithmes ci-dessus, qui ne modifient qu'**une seule** famille par
+essai, un individu y porte une section pour **toutes** les familles à la fois
+— les familles sont donc cherchées **en combinaison**, sans dépendance à un
+ordre choisi. Sa fitness est la **fonction coût** (`_CtxGlobal.cout`, cf.
+`commun/opti/cout.py`) plutôt qu'un simple poids : `cout = masse × (1 +
+a·K)^b × (1 + a_ELS·K_ELS)^b_ELS`, où K/K_ELS somment une pénalité lissée
+(nulle tant que le taux reste sous son coefficient) par famille en dépassement
+ELU ou stabilité, resp. par critère ELS en dépassement — un individu qui
+vérifie tout a donc un coût **exactement égal** à sa masse. Sélection par
+tournoi (3 individus), croisement uniforme, mutation par « fluage » (±1 cran
+de catalogue) ou tirage complet, élitisme. À la fin, chaque famille est figée
+sur le gène du meilleur individu trouvé — même mécanique que les deux autres
+algorithmes, donc le bilan par famille et le chargement dans GSA fonctionnent
+sans adaptation.
+
+Ses réglages sont **les siens** (encadré « Paramètres génétiques », affiché
+seulement quand cet algorithme est choisi ; valeurs par défaut servies par
+`/api/etat`, cf. `server.py::GENETIQUE_DEFAUTS`) : **population** (individus
+par génération — chacun coûte une analyse GSA), **générations** (borne dure),
+**sans amélioration** (arrêt anticipé par stagnation), **mutation %** (par
+gène) et **croisement %**. La *profondeur* — sections consécutives en échec
+avant de passer à la famille suivante — n'a pas de sens pour une population :
+son champ disparaît quand l'algorithme génétique est choisi, et réciproquement.
+
 À gauche, la page affiche l'**état initial** (et prévient si le modèle de
 départ ne vérifie déjà pas tout : aucune section plus légère ne pourrait alors
 être retenue), un **bilan par famille** mis à jour en continu, l'**état final**
@@ -293,7 +332,23 @@ l'état où l'essai a laissé le modèle, en couleur le verdict (vert = retenu,
 rouge = refusé). Le trait suit le meilleur poids valide atteint, c'est-à-dire
 la descente réelle par opposition au nuage des essais refusés ; le tiret
 horizontal marque le poids de départ. Survoler un point donne la famille, la
-section, les trois taux et le verdict.
+section, les trois taux et le verdict. **Avec l'algorithme génétique**,
+l'ordonnée devient le **coût** (cf. ci-dessus) : même tracé, mais l'échelle
+reste **linéaire** et **plafonnée à la valeur de départ** — un individu puni
+peut valoir plusieurs fois la masse initiale, l'afficher écraserait le nuage
+utile sur quelques pixels, ces points-là ne sont donc pas dessinés (ils
+comptent quand même dans la numérotation des essais, cf. `app.js::
+dessinerGrapheGlobal`).
+
+Le **même graphique figure dans l'onglet Optimisation** (`dessinerGrapheOptim`),
+un point par section essayée : en ordonnée le poids du groupe qu'elle donne, en
+couleur son verdict **complet** (ELU + ELS + stabilité par barre + critères
+d'instabilité globaux). Les deux sont **zoomables** — molette (zoom centré sur
+le curseur), glisser (déplacer), double-clic (vue d'ensemble) : la fenêtre
+affichée est tenue en unités *données* et le SVG redessiné à chaque geste, si
+bien que les graduations se recalculent au lieu de grossir (ce que ferait un
+zoom par `viewBox`). Elle est bornée à la vue d'ensemble : on ne peut pas
+sortir du nuage, et le plafond du mode coût reste un plafond même en zoomant.
 
 À droite, dans l'onglet **Détail optimisation**, le **journal complet des
 essais** : une ligne par section testée, celle finalement retenue marquée ★,
@@ -567,3 +622,90 @@ formule, principe du dépôt) :
   (ex. barre 7 : taux 0,914 = max(0,808/0,103/0,914/0,904), cas « Fléchi +
   comprimé yy »), sélection de ligne et panneau Excel toujours fonctionnels,
   export CSV sans erreur, aucune erreur console dans les deux cas.
+- **Algorithme génétique + fonction coût dans l'Opt. globale (10/09)** :
+  troisième algorithme (`ALGOS_GLOBAUX["genetique"]`), qui recherche toutes
+  les familles à la fois plutôt qu'une par essai — cf. section ci-dessus pour
+  le principe. Réutilise `commun/opti/cout.py` (déjà écrit, jamais encore
+  branché sur un algorithme de recherche, cf. son propre `__init__.py`) au
+  lieu d'une nouvelle formule. Nécessite un `poser_sections`/`analyser`
+  séparés d'`essayer` (pose plusieurs familles, UNE seule analyse GSA) et une
+  extraction de `_CtxGlobal.etat_courant` en `_evaluer_complet` (renvoie aussi
+  `detail`/`stab`, dont `cout` a besoin, sans payer une 2ᵉ vérification de
+  stabilité EC3) — comportement inchangé pour les deux autres algorithmes,
+  vérifié en revérifiant l'escalier après coup.
+
+  Taux normalisés par leur **coefficient** avant d'entrer dans la pénalité
+  (`taux / coefficient`, même technique que `_famille_la_plus_sollicitee`) :
+  sans ça, un individu déjà en échec côté verdict `ok` (taux au-dessus de son
+  coefficient de marge, ex. 0,9) pourrait afficher un coût sans pénalité
+  (la formule de `cout.py` ne pénalise qu'à partir de taux = 1).
+
+  Vérifié **en marche** (navigateur de prévisualisation, GSA réel) :
+  `Pratt_1_ELS_test.gwb` (8 familles) — individu 1 (état d'origine, encore
+  jamais modifié) : `ok = true`, `cout_kg = poids_modele_kg = 167,7` (aucune
+  pénalité, comme attendu quand tout est vérifié) ; run complet à 744 essais,
+  9,9 kg gagnés (5,9 %), bilan par famille cohérent (ex. section 14 →
+  `SHS40x40x2.6`, − 3,23 kg/m). `Pratt_30_bar_truss.gwb` (10 familles, avec un
+  critère de stabilité globale `instab_bar_1` resté au-dessus de son seuil
+  depuis une session antérieure, cf. [[stabilite-globale-instab-bar]]) : un
+  individu aléatoire nettement infaisable (`taux_elu = 27,6`) est monté à
+  `cout_kg ≈ 159 000 000` pour `poids_modele_kg = 28 019` — la pénalité
+  amplifie bien un dépassement massif, ce qui confirme la nécessité du
+  plafonnement du graphique. Régression : le même modèle avec l'algorithme
+  escalier redonne un résultat normal (`cout_initial_kg` absent de `meta`,
+  comme attendu — seul l'algorithme génétique le renseigne).
+
+  Graphique en mode coût revérifié directement sur le SVG rendu : sur un run
+  à 744 essais, 243 individus au coût supérieur à la valeur de départ (jusqu'à
+  3620,5) sont exclus — exactement 501 `<circle>` dans le DOM, soit le compte
+  attendu — et les étiquettes de la grille (157/162/168) confirment un
+  plafond haut à ~167,7, jamais étiré par les 243 exclus ; les étiquettes
+  d'abscisse (« essai 1 » → « essai 744 ») restent sur le total réel malgré le
+  filtrage. Légende de la figure (« Poids »/« Coût », « le meilleur poids »/
+  « le meilleur coût ») confirmée dynamique selon l'algorithme.
+- **Graphique dans l'onglet Optimisation, zoom, gating de l'instabilité globale
+  et réglages génétiques (10/09)** — quatre demandes d'une même session.
+
+  *Graphique commun et zoomable* : `dessinerGrapheGlobal` a été scindé en un
+  moteur partagé (`dessinerGraphe`/`rendreGraphe`) et deux préparations de
+  données, la seconde alimentant le nouveau graphique de l'onglet Optimisation
+  (un point par section essayée, ordonnée = poids du groupe). Le zoom tient la
+  fenêtre en unités données et redessine, plutôt que de jouer sur le `viewBox`
+  (qui grossirait le texte et sortirait les étiquettes du cadre). Vérifié en
+  marche sur `Pratt_1_ELS_test` (groupe `Membrure haute`, 14 candidats, 14
+  points, axe 53 → 61 kg pour un groupe à 60 kg au départ ; section
+  recommandée `RHS100x50x7.1`, la même qu'au 31/08) : molette → axes
+  recalculés (53 201/57 562/61 924 et « essai 2 » → « essai 10 » sur un jeu
+  test), 8 points sur 11 restant visibles, glissement horizontal → « essai 3 »
+  → « essai 11 », plus aucun mouvement après le relâchement (écouteurs bien
+  retirés), double-clic → retour exact à la vue d'ensemble. En mode coût,
+  après zoom PUIS glissement vers le haut de 5000 px, le haut de l'axe reste
+  exactement à la valeur de départ (1000,00) : le plafond survit au zoom.
+  **Piège corrigé au passage** : un geste sur un SVG de taille nulle (onglet
+  masqué, mise en page pas encore faite — reproduit dans l'aperçu, dont la
+  colonne gauche était réduite à 0 px) produisait un `NaN` qui restait collé à
+  la fenêtre et faisait disparaître le graphique jusqu'au rechargement. Les
+  gestes sont désormais ignorés sans mesure exploitable, une fenêtre non finie
+  est abandonnée au rendu suivant, et le zoom est borné à 200× (sinon la
+  molette réduit la fenêtre à zéro). 32 rendus forcés : 0 erreur console.
+
+  *Instabilité globale dans l'onglet Optimisation* : les critères
+  `instab_bar_X` y étaient calculés et affichés mais **informatifs** (choix du
+  08/09) — ils n'entraient ni dans le verdict d'une ligne ni dans la section
+  recommandée, ce qui revenait à ignorer une case cochée. Ils entrent
+  maintenant dans `verdictOptim` (donc dans `meilleureSection`), avec le seuil
+  propre à chaque critère (`coefficient_effectif`), comme l'Opt. globale.
+  Vérifié sur `Pratt_30_bar_truss` (Section 2, `instab_bar_1` actif) :
+  `RHS750x500x50` passe ELU/ELS mais affiche un taux global de 5,765 → verdict
+  KO et **aucune** section recommandée (0/11 valides), là où le même candidat
+  ressortait « OK » auparavant. Non-régression : sur un modèle SANS critère
+  global (`Pratt_1_ELS_test`, liste vide), verdicts et recommandation
+  inchangés.
+
+  *Réglages génétiques* : `profondeur` n'est plus détournée. L'algorithme a
+  ses cinq champs (population, générations, sans amélioration, mutation %,
+  croisement %), affichés à la place de la profondeur quand il est choisi,
+  bornés côté serveur (`_valider_genetique`) et renvoyés dans `meta.genetique`
+  (la carte de statistiques les affiche à la place de « profondeur N »).
+  Vérifié bout en bout : 6 × 3 = **18 essais**, 8 × 5 = **40**, 10 × 4 = **40**,
+  répartition exacte par génération, réglages relus tels quels dans `meta`.

@@ -184,6 +184,34 @@
           identique à coefficients égaux (63 barres vérifiées, cf.
           <span class="mono">commun/stabilite_ec3/README.md</span>).</p>
       </div>
+
+      <!-- stabilite GLOBALE : elements nommes instab_bar_X (plusieurs
+           elements alignes = un seul membre physique maille en plusieurs
+           elements GSA), cf. commun/stabilite_globale.py. Longueur totale et
+           forme du diagramme de moment calculees sur TOUTE la chaine ; seules
+           les longueurs de flambement/deversement restent a saisir (vides =
+           longueur totale de la chaine). -->
+      <div class="bloc-option encadre" id="bloc-stabilite-globale">
+        <div class="entete-encadre">
+          <label class="titre-option">Stabilité — critères globaux (éléments nommés)</label>
+          <button id="btn-verifier-stab-globale" class="secondaire" type="button">Vérifier</button>
+        </div>
+        <p class="sous-titre">Un élément nommé <span class="mono">instab_bar_X</span>
+          marque une CHAÎNE d'éléments alignés qui forment un seul membre
+          physique (une membrure de treillis maillée en plusieurs éléments,
+          par exemple) : la longueur totale et la forme du diagramme de
+          moment sont calculées sur toute la chaîne, pas sur un seul élément
+          du maillage GSA. Les longueurs de flambement/déversement restent à
+          saisir (vides = longueur totale de la chaîne), ainsi que le taux ≤
+          de chaque critère (vide = celui de l'encadré Instabilité ci-dessus).</p>
+        <label class="case" for="chk-stab-globale"
+               title="Cochée : ces critères font partie du verdict des optimisations (Optimisation : affichés à titre informatif, sans changer le verdict de la ligne ; Opt. globale : un candidat qui en dépasse un est rejeté, comme l'ELU/ELS/stabilité par barre). Décochée : ils restent visibles ici (bouton Vérifier) mais n'entrent dans aucune optimisation. INDÉPENDANTE de la case équivalente de l'encadré Instabilité — les deux mécanismes se décochent séparément.">
+          <input type="checkbox" id="chk-stab-globale" checked>
+          prise en compte dans les optimisations
+        </label>
+        <p id="msg-stab-globale" class="message"></p>
+        <div class="defilement"><div id="table-stab-globale"></div></div>
+      </div>
     </section>
   </div>
 
@@ -286,20 +314,62 @@
         <button id="btn-optim-lancer" class="principal">Lancer l'optimisation</button>
         <button id="btn-optim-stop" class="secondaire" hidden>■ Arrêter</button>
         <label class="case" for="chk-stab-approfondie"
-               title="Décoché (défaut) : la stabilité n'est vérifiée que sur la barre qui gouverne l'ELU du groupe, à sa combinaison dimensionnante — rapide. Coché : vérifiée sur TOUTES les barres du groupe, TOUTES leurs permutations et TOUTES leurs positions (0/25/50/75/100 %) — exhaustif, la case retenue est le maximum absolu sur tout le périmètre du groupe.">
+               title="Décoché (défaut) : la stabilité n'est vérifiée que sur la barre qui gouverne l'ELU du groupe (ou de la famille cochée ci-dessous), à sa combinaison dimensionnante — rapide. Coché : vérifiée sur TOUTES les barres concernées, TOUTES leurs permutations et TOUTES leurs positions (0/25/50/75/100 %) — exhaustif, la case retenue est le maximum absolu sur tout le périmètre vérifié.">
           <input type="checkbox" id="chk-stab-approfondie">
           stabilité approfondie (toutes les barres × toutes les permutations × toutes les positions)
         </label>
-        <label class="case" for="chk-optim-elu-tout"
-               title="Coché (défaut) : le critère de contrainte ELU est vérifié sur TOUTES les barres acier du modèle, pas seulement sur le groupe optimisé — alléger ce groupe redistribue les efforts, et une autre famille déjà limite peut devenir insuffisante sans que rien ne le signale. Décocher n'a de sens que sur une structure ISOSTATIQUE, où cette redistribution n'existe pas : la vérification se limite alors au groupe. Seul l'ELU est étendu aux autres familles, pas la stabilité (ses longueurs de flambement ne sont saisies que pour le groupe optimisé). L'ELS, nodal, est global : il est vérifié dans tous les cas. Coût : l'extraction grandit avec le nombre de barres du modèle.">
-          <input type="checkbox" id="chk-optim-elu-tout" checked>
-          vérifier l'ELU sur toutes les familles acier
-        </label>
+      </div>
+
+      <!-- autres familles acier du modele : alleger le groupe redistribue les
+           efforts sur tout le modele (reanalyse GSA reelle), donc une autre
+           famille deja limite peut devenir insuffisante — ELU et stabilite se
+           cochent INDEPENDAMMENT par famille ; quand la stabilite est cochee,
+           ses propres Lfy/Lfz/Ldev apparaissent (a defaut de saisie, repli sur
+           la longueur reelle de chaque barre). -->
+      <div class="bloc-option encadre" id="bloc-optim-autres-familles">
+        <label class="titre-option">Autres familles acier à surveiller</label>
+        <p class="sous-titre">Alléger le groupe optimisé redistribue les
+          efforts sur tout le modèle : une autre famille déjà limite peut
+          devenir insuffisante sans que rien ne le signale. Ne rien cocher ne
+          se justifie que sur une structure <b>isostatique</b>. La contrainte
+          ELU la plus haute du périmètre coché est celle affichée comme
+          « barre dimensionnante » dans le détail — elle peut donc être une
+          barre d'une autre famille que celle optimisée.</p>
+        <div class="defilement">
+          <table id="table-optim-autres-familles">
+            <thead><tr>
+              <th>Famille</th>
+              <th>Section actuelle</th>
+              <th>Barres</th>
+              <th title="Vérifier le critère de contrainte ELU sur cette famille à chaque candidat">ELU</th>
+              <th title="Vérifier la stabilité EC3 (flambement/déversement) sur cette famille">Stabilité</th>
+              <th title="Longueur de flambement (axe y) de cette famille — vide = longueur réelle de chaque barre">L<sub>fy</sub></th>
+              <th title="Longueur de flambement (axe z) de cette famille — vide = longueur réelle de chaque barre">L<sub>fz</sub></th>
+              <th title="Longueur de déversement de cette famille — vide = longueur réelle de chaque barre">L<sub>dév</sub></th>
+            </tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
       </div>
       <p id="msg-optim" class="message"></p>
 
       <div id="optim-contenu" hidden>
         <div class="stats-perf" id="optim-stats"></div>
+
+        <!-- même graphique que l'onglet Opt. globale (app.js::dessinerGraphe),
+             ici un point par SECTION essayée : le poids du groupe qu'elle
+             donne, et son verdict complet (ELU + ELS + stabilité par barre +
+             critères d'instabilité globaux). -->
+        <figure class="graphe-progression" id="graphe-optim-bloc">
+          <figcaption>Poids du groupe pour chaque section essayée —
+            <span class="pt-legende ok">■</span> vérifie tout,
+            <span class="pt-legende ko">■</span> refusée.
+            Le trait suit le meilleur poids atteint.
+            <span class="calcule">Molette = zoom, glisser = déplacer,
+              double-clic = vue d'ensemble.</span></figcaption>
+          <div id="graphe-optim"></div>
+        </figure>
+
         <p class="renvoi-detail">Le tableau complet — une ligne par section
           essayée, tous les taux et toutes les combinaisons gouvernantes — est
           dans l'onglet <b>Détail optimisation</b>, à droite ; c'est là qu'on
@@ -352,8 +422,25 @@
         <label class="titre-option">Algorithme</label>
         <div class="champs-coefs">
           <span class="champ"><select id="sel-algo-global"></select></span>
-          <span class="champ" title="Nombre de sections consécutives en échec avant de passer à la famille suivante — même profondeur que l'onglet Optimisation.">
+          <span class="champ" id="champ-profondeur" title="Nombre de sections consécutives en échec avant de passer à la famille suivante — même profondeur que l'onglet Optimisation. Ne s'applique qu'à la descente famille par famille (escalier, plus sollicité).">
             profondeur <input id="in-profondeur" type="number" step="1" min="1" value="10"></span>
+        </div>
+
+        <!-- réglages PROPRES à l'algorithme génétique : une population n'a pas
+             de « sections consécutives en échec », la profondeur ci-dessus ne
+             s'y applique pas (cf. server.py::GENETIQUE_DEFAUTS). Affiché
+             seulement quand cet algorithme est choisi. -->
+        <div class="champs-coefs" id="champs-genetique" hidden>
+          <span class="champ" title="Nombre d'individus — une configuration complète du modèle, une section par famille — évalués à chaque génération. Chacun coûte une analyse GSA réelle.">
+            population <input id="in-gen-population" type="number" step="1" min="2" value="24"></span>
+          <span class="champ" title="Nombre maximal de générations : borne dure sur la durée de la recherche.">
+            générations <input id="in-gen-generations" type="number" step="1" min="1" value="60"></span>
+          <span class="champ" title="Arrêt anticipé après ce nombre de générations consécutives sans amélioration du meilleur coût.">
+            sans amélioration <input id="in-gen-stagnation" type="number" step="1" min="1" value="10"></span>
+          <span class="champ" title="Probabilité, pour CHAQUE gène (chaque famille) d'un enfant, d'être muté : ± 1 cran de catalogue 7 fois sur 10, tirage complet sinon.">
+            mutation % <input id="in-gen-mutation" type="number" step="1" min="0" max="100" value="15"></span>
+          <span class="champ" title="Probabilité que deux parents soient croisés (chaque gène venant au hasard de l'un ou de l'autre) ; sinon le meilleur des deux est recopié tel quel.">
+            croisement % <input id="in-gen-croisement" type="number" step="1" min="0" max="100" value="90"></span>
         </div>
         <div class="champs-coefs">
           <label class="case" for="chk-global-elu-tout"
@@ -380,14 +467,19 @@
         <div class="stats-perf" id="global-stats"></div>
         <p id="global-avert" class="alerte-v2" hidden></p>
 
-        <!-- graphique : un point par essai — poids du modèle et verdict.
-             C'est le résumé visuel de la descente, le détail chiffré étant
-             dans l'onglet de sortie « Détail optimisation ». -->
+        <!-- graphique : un point par essai — poids (ou coût, algorithme
+             génétique) du modèle et verdict. C'est le résumé visuel de la
+             descente, le détail chiffré étant dans l'onglet de sortie
+             « Détail optimisation ». -->
         <figure class="graphe-progression" id="graphe-global-bloc">
-          <figcaption>Poids du périmètre optimisé à chaque essai —
+          <figcaption><span id="graphe-global-titre">Poids</span> du périmètre
+            optimisé à chaque essai —
             <span class="pt-legende ok">■</span> retenu (tout vérifié),
             <span class="pt-legende ko">■</span> refusé.
-            Le trait suit le meilleur poids atteint.</figcaption>
+            Le trait suit <span id="graphe-global-titre-trait">le meilleur
+            poids</span> atteint.
+            <span class="calcule">Molette = zoom, glisser = déplacer,
+              double-clic = vue d'ensemble.</span></figcaption>
           <div id="graphe-global"></div>
         </figure>
 
@@ -499,7 +591,8 @@
             <th>Critère ELS</th>
             <th>Nœud<br>ELS</th>
             <th>Combinaison<br>ELS</th>
-            <th title="Pire taux ELU des AUTRES familles acier, si la case « vérifier l'ELU sur toutes les familles acier » est cochée — survoler une valeur pour voir la barre et la famille concernées. Vide si la case est décochée.">Taux ELU<br>autres familles</th>
+            <th title="Pire taux ELU des autres familles acier COCHÉES ELU dans l'encadré ci-dessus — survoler une valeur pour voir la barre et la famille concernées. Vide si aucune n'est cochée.">Taux ELU<br>autres familles</th>
+            <th title="Le plus haut des deux taux ELU précédents (groupe optimisé ou autre famille) — celui qui gouverne réellement le périmètre vérifié. Survoler pour voir de quelle famille il s'agit (« groupe optimisé » si c'est la première colonne).">Barre dimensionnante<br>(périmètre)</th>
             <th>ELU+ELS</th>
             <th>Taux<br>stabilité</th>
             <th>Cas de<br>stabilité</th>
@@ -517,6 +610,8 @@
             <th title="EC3 [6.61]">M+N yy</th>
             <th title="EC3 [6.62]">M+N zz</th>
             <th title="Classe de section EC3 §5.5, lue dans le classeur Predim">Classe</th>
+            <th title="Pire taux de stabilité EC3 des autres familles COCHÉES stabilité dans l'encadré ci-dessus, avec des longueurs de flambement/déversement égales à la longueur réelle de chaque barre — survoler pour voir la barre et la famille concernées. Vide si aucune n'est cochée, ou si la stabilité n'est pas vérifiée pour ce candidat (case « prise en compte » de l'onglet Critères).">Taux stabilité<br>autres familles</th>
+            <th title="Pire taux des critères de stabilité GLOBAUX (éléments nommés instab_bar_X, onglet Critères) — survoler pour voir lequel et l'élément concerné. Vide si le modèle n'en déclare aucun.">Taux stabilité<br>globale</th>
             <th>Verdict</th>
           </tr></thead>
           <tbody></tbody>
@@ -530,7 +625,8 @@
           <label class="titre-option">Section sélectionnée — <span id="lbl-section-charger"></span></label>
         </div>
         <button id="btn-charger-section" class="principal">Charger et ouvrir dans GSA</button>
-        <button id="btn-excel-section" title="Ouvre le classeur Predim pré-rempli avec le torseur et les coefficients (C1/C2/k/kw) déjà calculés pour cette section">Ouvrir dans Excel</button>
+        <button id="btn-excel-section" title="Ouvre le classeur Predim pré-rempli avec le torseur et les coefficients (C1/C2/k/kw) déjà calculés pour cette section">Ouvrir dans Excel — barre</button>
+        <button id="btn-excel-section-globale" title="Ouvre le classeur Predim pré-rempli avec le torseur et les coefficients du critère de stabilité globale le plus sollicité pour cette section">Ouvrir dans Excel — stabilité globale</button>
         <p id="msg-charger-section" class="message"></p>
       </div>
     </div>
@@ -582,6 +678,7 @@
             <th title="Moment fléchissant My de la case qui gouverne la stabilité, kNm">M<sub>y</sub><br>stab.</th>
             <th title="Moment fléchissant Mz de la case qui gouverne la stabilité, kNm">M<sub>z</sub><br>stab.</th>
             <th title="Position le long de la barre (0/25/50/75/100 %) où cette case a été lue">Lieu<br>stab.</th>
+            <th title="Pire taux des critères de stabilité GLOBAUX (éléments nommés instab_bar_X, onglet Critères) sur cet essai — survoler pour voir lequel et l'élément concerné. FAIT PARTIE du verdict (contrairement à l'onglet Optimisation, ici purement informatif) : un critère dépassé rejette le candidat. Vide si le modèle n'en déclare aucun.">Taux stabilité<br>globale</th>
             <th>Retenue</th>
             <th>Verdict</th>
           </tr></thead>

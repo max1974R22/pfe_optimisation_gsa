@@ -162,6 +162,40 @@ def deplacements_noeuds_par_permutation(resultat, selecteur: str = "all"
     return sortie
 
 
+def reactions_noeuds_par_permutation(resultat, selecteur: str = "all"
+                                     ) -> dict[int, np.ndarray]:
+    """{noeud: tableau (permutation, 6)} de (Fx,Fy,Fz,Mxx,Myy,Mzz) en N/N.m —
+    AUCUNE reduction. Pendant nodal d'`efforts_par_permutation` pour
+    `NodeReactionForce` : `GsaModel.node_reactions` (via `bridge._table_noeud`)
+    replie une enveloppe en deux lignes max/min par composante — sans objet
+    ici, cf. l'en-tete de `deplacements_noeuds_par_permutation` (meme
+    argument : pour reconstruire le CHARGEMENT NODAL EQUIVALENT f_h d'une
+    permutation (cf. `bridge.fixer_tous_les_noeuds`), il faut les 6
+    composantes d'UNE MEME sous-combinaison, pas un melange.
+
+    Meme convention d'indexation que `deplacements_noeuds_par_permutation` :
+    l'indice de permutation designe la meme sous-combinaison que dans un
+    tableau d'efforts 1D de la meme combinaison GSA (`libelles_permutations`
+    vaut donc aussi pour ce tableau)."""
+    data = resultat.NodeReactionForce(selecteur, None)
+    sortie: dict[int, np.ndarray] = {}
+    for nid in data.Keys:
+        val = data[nid]
+        perms = [val] if hasattr(val, MARQUEUR_DOUBLE6) else list(val)
+        if not perms:
+            continue
+        a = np.empty((len(perms), 6), dtype=np.float64)
+        for ip, v in enumerate(perms):
+            a[ip, 0] = v.X
+            a[ip, 1] = v.Y
+            a[ip, 2] = v.Z
+            a[ip, 3] = v.XX
+            a[ip, 4] = v.YY
+            a[ip, 5] = v.ZZ
+        sortie[nid] = a
+    return sortie
+
+
 #  contraintes DERIVEES (SEy, SEz, St, von Mises) — memes permutations, mais
 #  lues telles que GSA les calcule, pas reconstruites depuis le torseur.
 #  Utilisees par appv2 pour le critere von Mises : la contrainte equivalente

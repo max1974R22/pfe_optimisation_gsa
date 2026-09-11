@@ -109,10 +109,18 @@ API :
                                     pour elle (k = kw = 1), pour verification
                                     manuelle ; renvoie aussi `stabilite`, le
                                     resultat complet du module
+    POST /api/excel-stab-globale    {modele, critere, elu?, reglages?} ->
+                                    meme chose que /api/excel-barre, mais pour
+                                    UN critere de stabilite globale (elements
+                                    nommes instab_bar_X, cf. commun/
+                                    stabilite_globale.py) plutot qu'une barre
     POST /api/optim/start           {modele, section: [id], criteres?, coefs?,
-                                    elu?, els?, criteres_els?} -> demarre l'optimisation
-                                    du groupe (reanalyse GSA reelle par candidat,
-                                    cf. _extraire_optim) et renvoie {job}
+                                    elu?, els?, criteres_els?, avec_stabilite?,
+                                    stabilite_approfondie?,
+                                    autres_familles?: {section_id: {elu, stabilite}}}
+                                    -> demarre l'optimisation du groupe (reanalyse
+                                    GSA reelle par candidat, cf. _extraire_optim)
+                                    et renvoie {job}
     GET  /api/optim/poll?job=<id>&depuis=<n>  nouveaux candidats depuis l'indice n,
                                     stabilites connues, meta, etat, `arret_auto`
                                     (arret automatique apres SEUIL_KO_CONSECUTIFS echecs)
@@ -146,6 +154,7 @@ import json
 import math
 import os
 import queue
+import random
 import sys
 import threading
 import traceback
@@ -166,19 +175,27 @@ from commun.els_noeuds import (appliquer_reglages as appliquer_reglages_els,
                                criteres_du_modele as criteres_els_du_modele,
                                evaluer as evaluer_els, reglages_config,
                                taux_max as taux_els_max)
+from commun.stabilite_globale import (
+    appliquer_reglages as appliquer_reglages_stab_globale,
+    criteres_du_modele as criteres_stab_globale_du_modele,
+    diagramme as diagramme_stab_globale,
+    exploitable as exploitable_stab_globale,
+    interpoler as interpoler_stab_globale,
+    StabiliteGlobaleError)
+from dimensionnant import contraintes_c1_c2
 from commun.gsa_bridge.permutations import (contraintes_derivees_par_permutation,
                                             deplacements_par_permutation,
                                             efforts_par_permutation,
                                             libelles_permutations, positions_pct)
 from commun.excel_bridge.predim import ouvrir_predim
+from commun.opti.cout import ParametresCout, cout_configuration
 from criteres import CRITERES, CRITERE_BASE, LIBELLES, criteres_dimensionnants, taux_par_permutation
 from dimensionner import DimensionnementError, lire_config, portee, trouver_combinaisons
-from ec3 import geometrie, sections_acier
+from ec3 import sections_acier
 from commun.catalogues import charger_catalogue
 from commun.stabilite_ec3.section_catalogue import (
-    FAMILLES_CLASSEUR as _FAMILLES_CLASSEUR,
     NUANCE_DEFAUT,
-    ONGLET_PREDIM as _ONGLET_PREDIM,
+    famille_catalogue as _famille_catalogue,
     nom_catalogue_par_dimensions as _nom_catalogue_par_dimensions,
     profil_predim as _profil_predim)
 
@@ -219,13 +236,8 @@ CRITERES_OPTIM = ("combine", "torsion", "cisaillement")
 # (profil 'STD ...' saisi a la main) : aire GSA x densite acier
 DENSITE_ACIER_KG_M3 = 7850.0
 
-# familles reconnues par le classeur Predim (onglets) ; nuances acceptees par
-# son entree "nuance_acier" — memes constantes que `app_old/server.py`.
-# `_FAMILLES_CLASSEUR`/`_ONGLET_PREDIM` : deplacees dans
-# `commun/stabilite_ec3/section_catalogue.py` le 01/09/2026 (`commun/criteres.py`
-# en a besoin a son tour pour la classification EC3 §5.5 du critere ELU
-# « combine ») — importees ici sous leur ancien nom pour ne pas toucher tous
-# leurs usages locaux.
+# nuances acceptees par l'entree "nuance_acier" du classeur Predim — meme
+# constante que `app_old/server.py`.
 NUANCES_PREDIM = {"S235", "S275", "S355", "S420", "S460"}
 
 # longueurs de flambement / deversement editables depuis la page ; cle de
@@ -402,6 +414,13 @@ def resume_modele(nom: str) -> dict:
             # (cf. commun/els_noeuds.py) : la page en fait un encadre ou seules
             # la direction et la limite en mm restent a renseigner
             "criteres_els": _criteres_els(m),
+            # criteres de stabilite EC3 GLOBAUX declares par les NOMS des
+            # elements du modele (cf. commun/stabilite_globale.py) : une barre
+            # physique maillee en plusieurs elements alignes ("instab_bar_X")
+            # — la page en fait un encadre ou seules les longueurs de
+            # flambement/deversement restent a renseigner (prefilies avec la
+            # longueur totale de la chaine)
+            "criteres_stabilite_globale": _stab_globale_du_modele(m),
             "noeuds": m.nodes(),
             "elements": elements,
             "sections": sections,
@@ -487,6 +506,253 @@ def _criteres_els(m, reglages: dict | None = None) -> list[dict]:
     if reglages:
         criteres = appliquer_reglages_els(criteres, reglages)
     return criteres
+
+
+def _stab_globale_du_modele(m, reglages: dict | None = None) -> list[dict]:
+    """Criteres de stabilite EC3 GLOBAUX du modele (elements 1D nommes
+    `instab_bar_X` : plusieurs elements alignes qui forment un seul membre
+    physique, cf. `commun/stabilite_globale.py`), regles par la page.
+
+    Meme principe que `_criteres_els` mais sans configuration de repli : les
+    longueurs de flambement/deversement n'ont pas de valeur par defaut
+    « projet », seulement le repli au niveau du moteur (longueur totale de la
+    chaine, cf. `commun/stabilite_ec3/session.py`)."""
+    criteres = criteres_stab_globale_du_modele(m)
+    if reglages:
+        criteres = appliquer_reglages_stab_globale(criteres, reglages)
+    return criteres
+
+
+def _verifier_critere_stab_globale(critere: dict, resultat, sections: dict,
+                                   nuance: str, coefficient_defaut: float = 1.0) -> dict:
+    """Verifie UN critere de stabilite globale sous UNE combinaison ELU.
+
+    `coefficient_defaut` : seuil OK/KO a utiliser si le critere n'a pas le
+    sien (`critere["coefficient"]`, saisi dans l'encadre — cf.
+    `commun/stabilite_globale.py::appliquer_reglages`) — meme convention que
+    les longueurs de flambement/deversement, mais pour le taux. Toujours
+    renvoye sous `coefficient_effectif`, pour que l'appelant n'ait pas a
+    refaire le repli lui-meme.
+
+    Meme demarche que `_torseur_dimensionnant`/`_entrees_classeur` pour une
+    barre isolee, generalisee a la CHAINE entiere (cf.
+    `commun/stabilite_globale.py::diagramme`, qui la ramene a un tableau
+    (permutation, position, 6) identique en forme a celui d'une seule barre) :
+
+      1. la case (permutation, position-le-long-de-la-chaine) qui gouverne le
+         critere ELU « combine » (max(|C1|,|C2|)/fy, cf. `dimensionnant.
+         contraintes_c1_c2`) donne le torseur N/My/Mz du point de verification ;
+      2. le diagramme de moment (My/Mz a 0/50/100 % de la longueur TOTALE de
+         la chaine, PAS de l'element qui porte le point de l'etape 1) est
+         echantillonne dans la MEME permutation par interpolation lineaire sur
+         l'abscisse globale (`interpoler`) — c'est lui qui alimente C1/C2 de
+         l'Annexe MCR pour le deversement.
+
+    Renvoie le dict de metadonnees du critere (nom, longueur totale, longueurs
+    de flambement/deversement effectives) fusionne avec le resultat de
+    `session.verifier` (taux_stabilite, cas, C1/C2...), ou un champ `erreur`
+    explicatif si le critere n'est pas exploitable (chaine mal formee, section
+    non acier, aucun resultat)."""
+    ligne = {
+        "nom": critere["nom"], "actif": critere.get("actif", True),
+        "probleme": critere.get("probleme"),
+        "elements": critere.get("elements", []),
+        "longueur_totale_m": critere.get("longueur_totale_m"),
+        "longueur_flambement_y_m": critere.get("longueur_flambement_y_m"),
+        "longueur_flambement_z_m": critere.get("longueur_flambement_z_m"),
+        "longueur_deversement_m": critere.get("longueur_deversement_m"),
+        "erreur": None, "taux_stabilite": None,
+    }
+    if not exploitable_stab_globale(critere):
+        if not ligne["probleme"] and not ligne["actif"]:
+            ligne["probleme"] = "critère désactivé"
+        return ligne
+    sect = sections.get(critere["section"])
+    if sect is None:
+        ligne["erreur"] = "section non acier ou introuvable"
+        return ligne
+    aire, wpl_y, wpl_z = sect.get("aire_m2"), sect.get("Zpy_m3"), sect.get("Zpz_m3")
+    fy_Pa = sect.get("fy_Pa")
+    if not (aire and wpl_y and wpl_z and fy_Pa):
+        ligne["erreur"] = "caractéristiques de section incomplètes"
+        return ligne
+    try:
+        efforts, abscisses_m = diagramme_stab_globale(resultat, critere, POSITIONS)
+    except StabiliteGlobaleError as ex:
+        ligne["erreur"] = str(ex)
+        return ligne
+
+    c1, c2 = contraintes_c1_c2(efforts, aire, wpl_y, wpl_z)
+    amplitude = np.maximum(c1, -c2)
+    plat = int(np.argmax(amplitude))
+    perm, pos = divmod(plat, amplitude.shape[1])
+    longueur_totale = critere["longueur_totale_m"]
+    my_dmf = [interpoler_stab_globale(efforts[perm, :, _I_MYY], abscisses_m, x) / 1e3
+             for x in (0.0, longueur_totale / 2.0, longueur_totale)]
+    mz_dmf = [interpoler_stab_globale(efforts[perm, :, _I_MZZ], abscisses_m, x) / 1e3
+             for x in (0.0, longueur_totale / 2.0, longueur_totale)]
+    N, Vy, Vz, Mxx, My, Mz = _composantes_torseur(efforts, perm, pos)
+    torseur = {"N": {"max": N, "min": N, "enveloppe": N},
+              "Vz": {"max": Vz, "min": Vz, "enveloppe": Vz},
+              "Vy": {"max": Vy, "min": Vy, "enveloppe": Vy},
+              "My": {"max": My, "min": My, "enveloppe": My},
+              "Mz": {"max": Mz, "min": Mz, "enveloppe": Mz}}
+
+    try:
+        famille, nom_profil, _ = _profil_predim(sect.get("profil", ""))
+    except DimensionnementError as ex:
+        ligne["erreur"] = str(ex)
+        return ligne
+
+    # `is not None`, PAS une verite Python : une longueur EXPLICITEMENT
+    # saisie a 0 doit atteindre `session.py` telle quelle (cf. son en-tete,
+    # bug du 08/09/2026), pas etre ecartee comme une valeur absente (0.0 est
+    # fausse en Python — meme piege que le `or portee` corrige la-bas).
+    coefs = {}
+    if critere.get("longueur_flambement_y_m") is not None:
+        coefs["longueur_flambement_y_m"] = critere["longueur_flambement_y_m"]
+    if critere.get("longueur_flambement_z_m") is not None:
+        coefs["longueur_flambement_z_m"] = critere["longueur_flambement_z_m"]
+    if critere.get("longueur_deversement_m") is not None:
+        coefs["longueur_deversement_m"] = critere["longueur_deversement_m"]
+    bt = {"element": critere["nom"], "profil_gsa": sect.get("profil", ""),
+          "longueur_m": longueur_totale, "torseur": torseur,
+          "my_debut_milieu_fin": my_dmf, "mz_debut_milieu_fin": mz_dmf}
+    entree_dict, _ = _entrees_classeur(bt, nuance, coefs, False,
+                                       profil_force=(famille, nom_profil))
+    with _session_stabilite() as session:
+        r = session.verifier({"element": critere["nom"], **entree_dict})
+    # decode la position-chaine gouvernante (case ELU) vers l'element PHYSIQUE
+    # et l'abscisse globale ou elle a ete lue, pour l'affichage
+    idx_element, idx_local = divmod(pos, POSITIONS)
+    ligne.update(r)
+    ligne.update({
+        "perm": perm + 1,
+        "element_gouvernant": critere["chaine"][idx_element]["element"],
+        "abscisse_gouvernante_m": round(float(abscisses_m[pos]), 3),
+        "longueur_flambement_y_m_effective": coefs.get(
+            "longueur_flambement_y_m", longueur_totale),
+        "longueur_flambement_z_m_effective": coefs.get(
+            "longueur_flambement_z_m", longueur_totale),
+        "longueur_deversement_m_effective": coefs.get(
+            "longueur_deversement_m", longueur_totale),
+        # seuil OK/KO EFFECTIVEMENT applique (le sien, sinon le partage) —
+        # cf. docstring
+        "coefficient_effectif": critere.get("coefficient") or coefficient_defaut,
+        # tout ce qu'il faut pour rouvrir Excel SANS refaire ce calcul (meme
+        # role que job.stab[nom] pour un candidat d'optimisation, cf.
+        # `_ouvrir_excel_connu`) : le torseur de la case gouvernante (kN/kNm,
+        # a plat), le diagramme de moment et le profil resolu.
+        "torseur_kN": {"N_kN": N, "Vy_kN": Vy, "Vz_kN": Vz,
+                      "Mxx_kNm": Mxx, "My_kNm": My, "Mz_kNm": Mz},
+        "my_debut_milieu_fin": my_dmf, "mz_debut_milieu_fin": mz_dmf,
+        "profil_gsa": sect.get("profil", ""),
+        "profil_famille": famille, "profil_nom": nom_profil,
+        "nuance": nuance,
+    })
+    return ligne
+
+
+def stabilite_globale_verifier(params: dict) -> dict:
+    """Verifie tous les criteres de stabilite globaux (elements nommes
+    `instab_bar_X`) du modele, sous la combinaison ELU choisie (ou detectee
+    par nom, cf. `refs_elu_els`). Calcul SYNCHRONE et rapide (un critere =
+    une extraction GSA + un appel `commun/stabilite_ec3`), contrairement aux
+    jobs ELU/Optimisation — pas de file d'attente necessaire."""
+    nom = params.get("modele") or ""
+    chemin = MODEL_DIR / Path(nom).name
+    if not chemin.exists():
+        raise FileNotFoundError(f"Modèle introuvable : {chemin.name}")
+    with GsaModel(chemin) as m:
+        m.check_analysis_setup()
+        refs = refs_elu_els(m, params.get("elu") or "", params.get("els") or "")
+        m.analyse()
+        criteres = _stab_globale_du_modele(m, params.get("reglages") or {})
+        cfg = lire_config()
+        crit = params.get("criteres") or {}
+        fy_Pa = float(crit["fy_Pa"]) if crit.get("fy_Pa") else \
+            cfg["critere_contrainte"]["fy_Pa"]
+        coefficient_stabilite = float(crit["coefficient_stabilite"]) \
+            if crit.get("coefficient_stabilite") else cfg["critere_stabilite"]["coefficient"]
+        fy_force = None if params.get("nuance_modele") else fy_Pa
+        sections = sections_acier(m, fy_Pa=fy_force, source_av="gsa")
+        nuance = _nuance_acier(m.materials())
+        resultat = m._result(refs["ELU"])
+        lignes = [_verifier_critere_stab_globale(c, resultat, sections, nuance,
+                                                 coefficient_stabilite)
+                 for c in criteres]
+    return {"combinaison": refs["ELU"], "criteres": lignes}
+
+
+def _stab_globale_pour_excel(chemin: Path, nom_critere: str, params: dict) -> dict:
+    """Partie GSA de `ouvrir_excel_stab_globale` — a executer sur le thread
+    GSA (cf. son appelant). Recalcule LE critere demande exactement comme
+    `stabilite_globale_verifier`, mais un seul (pas besoin d'evaluer tous les
+    autres pour ouvrir Excel sur celui-ci)."""
+    with GsaModel(chemin) as m:
+        m.check_analysis_setup()
+        refs = refs_elu_els(m, params.get("elu") or "", params.get("els") or "")
+        m.analyse()
+        criteres = _stab_globale_du_modele(m, params.get("reglages") or {})
+        critere = next((c for c in criteres if c["nom"] == nom_critere), None)
+        if critere is None:
+            raise DimensionnementError(
+                f"Critère de stabilité globale {nom_critere!r} introuvable "
+                "dans ce modèle.")
+        cfg = lire_config()
+        crit = params.get("criteres") or {}
+        fy_Pa = float(crit["fy_Pa"]) if crit.get("fy_Pa") else \
+            cfg["critere_contrainte"]["fy_Pa"]
+        coefficient_stabilite = float(crit["coefficient_stabilite"]) \
+            if crit.get("coefficient_stabilite") else cfg["critere_stabilite"]["coefficient"]
+        fy_force = None if params.get("nuance_modele") else fy_Pa
+        sections = sections_acier(m, fy_Pa=fy_force, source_av="gsa")
+        nuance = _nuance_acier(m.materials())
+        resultat = m._result(refs["ELU"])
+        return _verifier_critere_stab_globale(critere, resultat, sections, nuance,
+                                              coefficient_stabilite)
+
+
+def ouvrir_excel_stab_globale(params: dict) -> dict:
+    """Ouvre le classeur Predim VISIBLE pour UN critere de stabilite globale
+    (elements nommes instab_bar_X, onglet Critères) — meme principe que
+    `ouvrir_excel_barre` (bouton a cote du critere plutot que d'une barre) :
+    recalcule le critere a la volee (`_stab_globale_pour_excel`, sur le
+    thread GSA), puis ouvre Excel avec le torseur, le diagramme de moment et
+    les coefficients C1/C2/k/kw QUE LE MODULE VIENT DE CALCULER (memes
+    hypotheses, cf. la docstring de `ouvrir_excel_barre` — le meme
+    raisonnement s'applique ici : sans ce report, le classeur retomberait sur
+    ses valeurs d'abaque par defaut et afficherait un taux different)."""
+    nom = params.get("modele") or ""
+    chemin = MODEL_DIR / Path(nom).name
+    if not chemin.exists():
+        raise FileNotFoundError(f"Modèle introuvable : {chemin.name}")
+    nom_critere = str(params.get("critere") or "").strip()
+    if not nom_critere:
+        raise DimensionnementError("Aucun critère de stabilité globale choisi.")
+
+    r = GSA.executer(_stab_globale_pour_excel, chemin, nom_critere, params)
+    if r.get("probleme"):
+        raise DimensionnementError(f"{nom_critere} : {r['probleme']}")
+    if r.get("erreur"):
+        raise DimensionnementError(f"{nom_critere} : {r['erreur']}")
+
+    coefs = {cle: r[cle] for cle in
+            ("longueur_flambement_y_m", "longueur_flambement_z_m",
+             "longueur_deversement_m") if r.get(cle) is not None}
+    etiquette = f"stabilite_globale_{Path(nom).stem}_{nom_critere}".replace(" ", "_")
+    resultat = _ouvrir_excel_connu(
+        profil_gsa=r["profil_gsa"], element=r["element_gouvernant"],
+        longueur_m=r["longueur_totale_m"], combinaison=None,
+        torseur=r["torseur_kN"],
+        C1=r.get("C1"), C2=r.get("C2"), k=r.get("k"), kw=r.get("kw"),
+        nuance=r["nuance"], coefs=coefs, longueur_par_element=False,
+        etiquette=etiquette,
+        my_debut_milieu_fin=r.get("my_debut_milieu_fin"),
+        mz_debut_milieu_fin=r.get("mz_debut_milieu_fin"))
+    resultat["critere"] = nom_critere
+    resultat["taux_stabilite"] = r.get("taux_stabilite")
+    return resultat
 
 
 def _paquets(elements: list[dict], taille: int = PAQUET):
@@ -692,8 +958,8 @@ def _bloc_critere(d: dict | None, libelles: list[str], combinaisons: dict,
 #
 #  Le CALCUL, lui, est dans `commun/stabilite_ec3` (cf. `_session_stabilite`).
 #  La traduction « profil GSA -> (famille, designation) » (`_profil_predim`,
-#  `_nom_catalogue_par_dimensions`, `_FAMILLES_CLASSEUR`, `_ONGLET_PREDIM`,
-#  importees plus haut) vit desormais dans
+#  `_nom_catalogue_par_dimensions`, `_famille_catalogue`, importees plus haut)
+#  vit desormais dans
 #  `commun/stabilite_ec3/section_catalogue.py` : elle sert a la fois a choisir
 #  le CATALOGUE ou lire les caracteristiques de section, a l'ONGLET du classeur
 #  Predim quand on ouvre celui-ci a la main, et — depuis le 01/09/2026 — a la
@@ -1056,7 +1322,16 @@ def ouvrir_excel_candidat(params: dict) -> dict:
 
     `params` : {"contexte": "optim"|"global", "job": id du job, "nom": nom du
     candidat (onglet Optimisation) ou "famille"+"nom" (Opt. globale, un meme
-    nom de candidat existant dans plusieurs familles)}.
+    nom de candidat existant dans plusieurs familles), "cible": "barre"
+    (par defaut) ou "globale"}.
+
+    `cible: "globale"` (onglet Optimisation seulement) ouvre le critere de
+    STABILITE GLOBALE (elements nommes instab_bar_X) le plus sollicite pour ce
+    candidat, au lieu de la barre/famille elle-meme — meme source deja en
+    memoire (`job.stab[nom]["globales"]["pire"]`, rempli par `_extraire_optim`
+    a chaque candidat qui passe ELU/ELS, cf. `_verifier_critere_stab_globale`
+    qui y range deja torseur/C1/C2/k/kw/diagramme), donc pas de rappel GSA ici
+    non plus.
 
     Les coefficients de stabilite (Lfy/Lfz/Ldev, repartition) NE VIENNENT PAS
     de la requete : ils sont relus sur le JOB (`job.coefs_stabilite`, et pour
@@ -1068,6 +1343,7 @@ def ouvrir_excel_candidat(params: dict) -> dict:
     contexte = params.get("contexte")
     jid = params.get("job") or ""
     nom = params.get("nom") or ""
+    cible = params.get("cible") or "barre"
 
     if contexte == "optim":
         with OPTIM_JOBS_LOCK:
@@ -1081,6 +1357,32 @@ def ouvrir_excel_candidat(params: dict) -> dict:
             coefs, longueur_par_element = dict(job.coefs_stabilite), job.longueur_par_element
         if candidat is None:
             raise DimensionnementError(f"Candidat introuvable : {nom!r}.")
+
+        if cible == "globale":
+            pire = (stab or {}).get("globales", {}).get("pire")
+            if not pire:
+                raise DimensionnementError(
+                    "Stabilité globale non disponible pour ce candidat — coche « "
+                    "prendre en compte » (critères globaux) et relance "
+                    "l'optimisation.")
+            coefs_g = {cle: pire[cle] for cle in
+                      ("longueur_flambement_y_m", "longueur_flambement_z_m",
+                       "longueur_deversement_m") if pire.get(cle) is not None}
+            etiquette = (f"stabilite_globale_optim_{Path(job.nom).stem}_"
+                        f"{nom}_{pire['nom']}").replace(" ", "_")
+            resultat = _ouvrir_excel_connu(
+                profil_gsa=pire["profil_gsa"], element=pire["element_gouvernant"],
+                longueur_m=pire.get("longueur_totale_m") or 0.0, combinaison=None,
+                torseur=pire["torseur_kN"],
+                C1=pire.get("C1"), C2=pire.get("C2"), k=pire.get("k"), kw=pire.get("kw"),
+                nuance=pire.get("nuance") or nuance or NUANCE_DEFAUT, coefs=coefs_g,
+                longueur_par_element=False, etiquette=etiquette,
+                my_debut_milieu_fin=pire.get("my_debut_milieu_fin"),
+                mz_debut_milieu_fin=pire.get("mz_debut_milieu_fin"))
+            resultat["critere"] = pire["nom"]
+            resultat["taux_stabilite"] = pire.get("taux_stabilite")
+            return resultat
+
         if not stab or stab.get("erreur") or stab.get("element_gouvernant") is None:
             raise DimensionnementError(
                 "Stabilité EC3 non disponible pour ce candidat — coche « prendre "
@@ -1500,42 +1802,14 @@ def elu_arreter(jid: str) -> dict:
 # ============================================================================
 #  OPTIMISATION — reduire la section d'UN groupe (catalogue, meme categorie)
 # ============================================================================
-def _famille_catalogue(profil_gsa: str) -> tuple[str | None, str | None]:
-    """Profil GSA du groupe -> (feuille catalogue, forme) pour l'onglet
-    Optimisation.
-
-    `feuille` : nom de fichier catalogue (`commun/catalogues.py::charger_catalogue`)
-    a explorer pour des sections plus legeres — None si aucun catalogue de la
-    meme categorie n'existe pour ce profil (formes ouvertes saisies a la main :
-    I, cornieres... — memes limites que `ec3.geometrie`).
-    `forme` : 'CHS'/'RHS' quand les caracteristiques de cisaillement/torsion
-    des CANDIDATS peuvent etre reconstruites depuis leur geometrie catalogue
-    (memes formules que `ec3.caracteristiques`, cf. `_sect_candidat`), None
-    sinon (IPE/IPN/HE/HD : catalogue disponible, mais seul le critere combine
-    — contrainte normale — est teste sur les candidats, l'aire de cisaillement
-    d'un profil en I n'etant pas reconstructible depuis les seules cotes
-    catalogue, cf. `ec3.geometrie`)."""
-    parts = (profil_gsa or "").split()
-    if len(parts) >= 3 and parts[0] == "CAT":
-        nom = parts[2]
-        famille = next((f for f in _FAMILLES_CLASSEUR if nom.upper().startswith(f)), None)
-        if famille is None:
-            return None, None
-        feuille = _ONGLET_PREDIM.get(famille, famille)
-        return feuille, (feuille if feuille in ("CHS", "RHS") else None)
-    g = geometrie(profil_gsa)
-    if g is None or g["forme"] not in ("CHS", "RHS"):
-        return None, None
-    return g["forme"], g["forme"]
-
-
 def _nom_predim_depuis_catalogue(feuille: str, nom: str) -> tuple[str, str]:
     """Designation catalogue -> (onglet, designation) du classeur Predim.
 
     La designation ne change JAMAIS : le classeur est rempli depuis ce meme
     catalogue et en garde les noms (un tube carre y est 'SHS70x70x8' dans
     l'onglet RHS). Seul l'onglet peut differer du prefixe du nom, ce dont
-    `feuille` tient deja compte (cf. `_famille_catalogue`/`_ONGLET_PREDIM` et
+    `feuille` tient deja compte (cf. `_famille_catalogue`, dont le remap
+    ONGLET_PREDIM vient de `commun/stabilite_ec3/section_catalogue.py`, et
     la note de `_profil_predim` sur le renommage SHS -> RHS retire)."""
     return feuille, nom
 
@@ -1557,7 +1831,9 @@ class JobOptim:
                  avec_stabilite: bool = True,
                  coefficient_els: float = 1.0,
                  coefficient_stabilite: float = 1.0,
-                 elu_perimetre_complet: bool = True):
+                 autres_familles: dict[int, dict] | None = None,
+                 reglages_stab_globale: dict | None = None,
+                 avec_stab_globale: bool = True):
         self.nom = nom
         self.elu = elu
         self.els = els
@@ -1567,6 +1843,12 @@ class JobOptim:
         self.coefficient_els = coefficient_els
         self.coefficient_stabilite = coefficient_stabilite
         self.reglages_els = reglages_els or {}
+        # longueurs de flambement/deversement des criteres de stabilite
+        # GLOBAUX (elements nommes instab_bar_X, cf. commun/stabilite_globale.py),
+        # saisies dans l'encadre du meme nom de l'onglet Criteres — MEME
+        # convention que reglages_els : la page ne transmet que les reglages,
+        # le modele reste la seule source de verite sur quels criteres existent.
+        self.reglages_stab_globale = reglages_stab_globale or {}
         self.nuance_modele = nuance_modele
         self.coefs_stabilite = coefs_stabilite or {}
         self.longueur_par_element = longueur_par_element
@@ -1575,23 +1857,34 @@ class JobOptim:
         # candidat se limite alors a ELU + ELS. Seuls les criteres de STABILITE
         # sont concernes : ELU et ELS restent verifies dans tous les cas.
         self.avec_stabilite = avec_stabilite
+        # case « prendre en compte » PROPRE aux criteres de stabilite GLOBAUX
+        # (encadre du meme nom) — INDEPENDANTE de `avec_stabilite` : on peut
+        # verifier la stabilite par barre sans les criteres globaux, ou
+        # l'inverse (ex. modele sans stabilite par barre calculable mais avec
+        # une membrure continue a surveiller).
+        self.avec_stab_globale = avec_stab_globale
         # stabilite EC3 : False (defaut) = seulement la barre gouvernant l'ELU
         # du groupe, a SA case dimensionnante (rapide, 1 verification/candidat) ;
         # True = TOUTES les barres du groupe, sur TOUTES leurs permutations ET
         # TOUTES leurs positions -- exhaustif (cf. _extraire_optim)
         self.stabilite_approfondie = stabilite_approfondie
-        # case « vérifier l'ELU sur toutes les familles acier », COCHEE PAR
-        # DEFAUT : alleger le groupe REDISTRIBUE les efforts sur tout le modele
-        # (la reanalyse GSA est reelle), donc une autre famille deja limite peut
-        # devenir insuffisante — sans cette verification, rien ne le signale.
-        # La decocher ne se justifie que sur une structure ISOSTATIQUE, ou cette
-        # redistribution n'existe pas : la verification se limite alors au
-        # groupe. Volontairement l'ELU SEUL : la stabilite EC3 reste limitee au
-        # groupe (elle depend de longueurs de flambement propres a chaque
-        # famille, cf. `coefs_stabilite`/`longueur_par_element`, qui ne sont
-        # saisies que pour le groupe optimise). L'ELS, lui, est nodal donc deja
-        # global — verifie dans tous les cas.
-        self.elu_perimetre_complet = elu_perimetre_complet
+        # liste, par la page, des AUTRES familles acier du modele a surveiller :
+        # {section_id: {"elu": bool, "stabilite": bool, "coefs": dict}}. Alleger
+        # le groupe REDISTRIBUE les efforts sur tout le modele (la reanalyse GSA
+        # est reelle), donc une autre famille deja limite peut devenir
+        # insuffisante — sans cette verification, rien ne le signale. Ne cocher
+        # AUCUNE famille ne se justifie que sur une structure ISOSTATIQUE, ou
+        # cette redistribution n'existe pas.
+        # ELU : meme critere que le groupe, sur les efforts (redistribues) de
+        # la famille, SANS toucher a sa section.
+        # Stabilite : EC3 6.3 exhaustif ou rapide selon `stabilite_approfondie`
+        # comme pour le groupe, avec ses PROPRES longueurs de flambement/
+        # deversement (`coefs`, memes cles io_map que `coefs_stabilite` du
+        # groupe, sortie de `valider_coefs`) — a defaut, meme repli que
+        # `verifier_barre` : longueur = portee de la barre (cf. `_entrees_classeur`).
+        # Une famille absente de ce dict (ou sans le module concerne) n'est PAS
+        # verifiee sur ce critere.
+        self.autres_familles = autres_familles or {}
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.candidats: list[dict] = []     # une ligne par section catalogue plus legere
@@ -1673,6 +1966,12 @@ def _extraire_optim(job: JobOptim) -> None:
                 raise DimensionnementError("Analyse GSA en échec sur le modèle actuel.")
 
             criteres_service = _criteres_els(m, job.reglages_els)
+            # criteres de stabilite GLOBAUX (elements nommes instab_bar_X,
+            # cf. commun/stabilite_globale.py) : decouverts une fois, comme
+            # les criteres ELS — verifies a CHAQUE candidat plus bas (leurs
+            # efforts changent avec la redistribution), cf. le bloc a cote de
+            # celui des « autres familles ».
+            criteres_globales = _stab_globale_du_modele(m, job.reglages_stab_globale)
 
             sections = sections_acier(
                 m, fy_Pa=None if job.nuance_modele else job.fy_Pa, source_av="gsa")
@@ -1690,16 +1989,43 @@ def _extraire_optim(job: JobOptim) -> None:
                 raise DimensionnementError("Aucune barre acier dans ce groupe.")
             ids = [e["element"] for e in elements]
             sel = " ".join(str(i) for i in ids)
-            # barres acier des AUTRES familles (cf. job.elu_perimetre_complet) :
+
+            # AUTRES familles acier du modele, pour la liste a cocher de la
+            # page (ELU/stabilite independants par famille, cf. job.autres_familles) :
             # elles ne changent pas de section, mais leurs efforts changent a
-            # chaque candidat (redistribution). ELU seulement, jamais stabilite.
+            # chaque candidat (redistribution).
+            familles_autres_toutes = _familles_acier(m, sections)
+            familles_autres_toutes.pop(job.section_id, None)
+            selection_autres = job.autres_familles
+            ids_elu_autres = {sid for sid, sel_f in selection_autres.items()
+                              if sel_f.get("elu") and sid in familles_autres_toutes}
+            ids_stab_autres = {sid for sid, sel_f in selection_autres.items()
+                               if sel_f.get("stabilite") and sid in familles_autres_toutes}
+            # union : barres dont il faut suivre les efforts a chaque candidat
+            # (une famille peut n'etre cochee que pour l'un des deux criteres)
             autres = sorted(
                 (e for e in m.elements()
                  if not e["factice"] and e["type"] in TYPES_1D
                  and e["propriete"] != job.section_id
-                 and e["propriete"] in sections),
-                key=lambda e: e["element"]) if job.elu_perimetre_complet else []
+                 and e["propriete"] in (ids_elu_autres | ids_stab_autres)),
+                key=lambda e: e["element"])
             sel_autres = " ".join(str(e["element"]) for e in autres)
+            propriete_autres = {e["element"]: e["propriete"] for e in autres}
+            longueurs_autres = {e["element"]: round(e["longueur_m"], 3) for e in autres}
+            # profil famille/nom de chaque autre barre POUR LA STABILITE,
+            # fige une fois pour toutes : leur section, elle, ne change jamais
+            # (contrairement a celle du groupe optimise, testee candidat par
+            # candidat) — non transposable (None) = barre ignorée en stabilite
+            profil_autres_stab: dict[int, tuple[str, str]] = {}
+            for e in autres:
+                if e["propriete"] not in ids_stab_autres:
+                    continue
+                try:
+                    fam_p, nom_p, _ = _profil_predim(sections[e["propriete"]].get("profil", ""))
+                    profil_autres_stab[e["element"]] = (fam_p, nom_p)
+                except DimensionnementError:
+                    continue
+
             longueurs = {e["element"]: round(e["longueur_m"], 3) for e in elements}
             job.longueurs = longueurs
             temoin = elements[0]["element"]
@@ -1771,13 +2097,32 @@ def _extraire_optim(job: JobOptim) -> None:
                     "fy_MPa": round(sec_actuelle.get("fy_Pa") / 1e6, 1)
                               if sec_actuelle.get("fy_Pa") else None,
                     "avec_stabilite": job.avec_stabilite,
+                    "avec_stab_globale": job.avec_stab_globale,
                     "stabilite_approfondie": job.stabilite_approfondie,
-                    "elu_perimetre_complet": job.elu_perimetre_complet,
-                    "nb_barres_autres": len(autres),
+                    "nb_barres_autres_elu": sum(1 for e in autres
+                                               if e["propriete"] in ids_elu_autres),
+                    "nb_barres_autres_stab": sum(1 for e in autres
+                                                if e["propriete"] in ids_stab_autres),
+                    # liste de TOUTES les autres familles acier (cochees ou
+                    # non) : la page en a besoin pour redessiner la liste a
+                    # cocher meme sans re-sonder le resume
+                    "autres_familles": [
+                        {"section": sid, "nom": f["nom"], "profil": f["profil_initial"],
+                         "nb_barres": len(f["elements"]),
+                         "elu": sid in ids_elu_autres, "stabilite": sid in ids_stab_autres}
+                        for sid, f in sorted(familles_autres_toutes.items())],
                     # nuance du modele (lue une fois, valable pour tous les
                     # candidats) : sert a `ouvrir_excel_candidat`, qui pre-remplit
                     # le classeur SANS rouvrir GSA — cf. son docstring
                     "nuance": nuance,
+                    # criteres de stabilite globaux declares dans le modele
+                    # (nom, longueur totale, longueurs effectives) — la page
+                    # en a besoin pour l'entete de la colonne du detail, meme
+                    # avant le premier candidat verifie
+                    "criteres_stab_globale": [
+                        {"nom": c["nom"], "actif": c["actif"], "probleme": c.get("probleme"),
+                         "longueur_totale_m": c.get("longueur_totale_m")}
+                        for c in criteres_globales],
                 }
 
             ko_consecutifs = 0
@@ -1884,15 +2229,20 @@ def _extraire_optim(job: JobOptim) -> None:
                                 taux_elu_max, elem_gouv, critere_gouv = b["taux"], eid, c
                                 perm_gouv, pos_gouv, signe_gouv = b["perm"], b["position"], b.get("signe")
 
-                # ELU des AUTRES familles (case « toutes les familles ») :
-                # meme critere que pour le groupe, mais CHAQUE barre garde sa
-                # propre section (inchangee) — seuls ses efforts ont bouge.
+                # ELU/stabilite des AUTRES familles cochees : meme critere que
+                # pour le groupe, mais CHAQUE barre garde sa propre section
+                # (inchangee) — seuls ses efforts ont bouge. `autres_par_barre`
+                # garde le detail de CHAQUE barre suivie (ELU et/ou stabilite),
+                # pas seulement la gouvernante — necessaire plus bas pour
+                # verifier la stabilite de barres qui ne gouvernent pas l'ELU.
+                autres_par_barre: dict[int, dict] = {}
                 taux_autres, elem_autres, critere_autres, famille_autres = None, None, None, None
                 if autres:
                     efforts_autres = efforts_par_permutation(resultat, sel_autres, POSITIONS)
                     pire_autres = 0.0
                     for e in autres:
-                        eff_a = efforts_autres.get(e["element"])
+                        eid_a = e["element"]
+                        eff_a = efforts_autres.get(eid_a)
                         if eff_a is None or not eff_a.size:
                             continue
                         retenu_a = _critere_retenu(
@@ -1901,12 +2251,15 @@ def _extraire_optim(job: JobOptim) -> None:
                         if retenu_a is None:
                             continue
                         c_a, b_a = retenu_a
-                        if b_a["taux"] > pire_autres:
+                        autres_par_barre[eid_a] = {"critere": c_a, "perm": b_a["perm"],
+                            "position": b_a["position"], "eff": eff_a, "taux": b_a["taux"]}
+                        if e["propriete"] in ids_elu_autres and b_a["taux"] > pire_autres:
                             pire_autres = b_a["taux"]
-                            elem_autres, critere_autres = e["element"], c_a
+                            elem_autres, critere_autres = eid_a, c_a
                             famille_autres = (sections[e["propriete"]].get("nom")
                                              or f"section {e['propriete']}")
-                    taux_autres = round(pire_autres, 4)
+                    if ids_elu_autres:
+                        taux_autres = round(pire_autres, 4)
 
                 taux_els_candidat = els_candidat["taux"]
                 els_gouv = els_candidat["gouvernant"]
@@ -1921,6 +2274,21 @@ def _extraire_optim(job: JobOptim) -> None:
                 effort_elu = (_valeurs_torseur(elu_par_barre[elem_gouv]["eff"],
                                                perm_gouv, pos_gouv)
                              if elem_gouv is not None else _EFFORT_VIDE)
+
+                # gouvernant REEL du perimetre verifie : le groupe optimise si
+                # sa contrainte est la plus haute, sinon l'autre famille — sans
+                # ca, le tableau ne montre que la barre du groupe meme quand
+                # une autre famille est plus sollicitee (source de confusion :
+                # "la case marche" mais son resultat restait invisible).
+                if taux_autres is not None and taux_autres > taux_elu_max:
+                    taux_elu_perimetre, element_gouvernant_perimetre = taux_autres, elem_autres
+                    critere_elu_perimetre = critere_autres
+                    famille_gouvernante_perimetre = famille_autres
+                else:
+                    taux_elu_perimetre = round(taux_elu_max, 4)
+                    element_gouvernant_perimetre = elem_gouv
+                    critere_elu_perimetre = critere_gouv
+                    famille_gouvernante_perimetre = None       # None = le groupe optimise
 
                 ok_elu = taux_elu_max <= job.coefficient
                 # aucun critere de service verifiable (modele sans noeud nomme
@@ -1943,6 +2311,13 @@ def _extraire_optim(job: JobOptim) -> None:
                     "element_autres_gouvernant": elem_autres,
                     "critere_elu_autres": critere_autres,
                     "famille_autres_gouvernante": famille_autres,
+                    # gouvernant reel du perimetre verifie (groupe OU autre
+                    # famille cochee, cf. plus haut) — a afficher a la place de
+                    # "element_gouvernant" des que des familles ELU sont cochees
+                    "taux_elu_perimetre": taux_elu_perimetre,
+                    "element_gouvernant_perimetre": element_gouvernant_perimetre,
+                    "critere_elu_perimetre": critere_elu_perimetre,
+                    "famille_gouvernante_perimetre": famille_gouvernante_perimetre,
                     "verdict_elu_els": bool(ok_elu and ok_els and ok_autres),
                 }
                 with job.lock:
@@ -2049,6 +2424,106 @@ def _extraire_optim(job: JobOptim) -> None:
                             job.stab_erreur = str(exc)
                         traceback.print_exc()
 
+                # stabilite EC3 des AUTRES familles cochees pour ce critere
+                # (case a cocher par famille, cf. job.autres_familles) : meme
+                # principe que ci-dessus (rapide/approfondi selon
+                # `stabilite_approfondie`), avec les longueurs de flambement/
+                # deversement PROPRES A CHAQUE FAMILLE (`selection_autres[sid]
+                # ["coefs"]`, saisies dans le tableau des autres familles) — a
+                # defaut de saisie, repli sur la longueur de la barre, comme
+                # pour le groupe (cf. `_entrees_classeur`/`verifier_barre`).
+                # Resultat range a cote de celui du groupe, sous la meme cle
+                # candidat (`job.stab[nom]["autres"]`), pour que la page les
+                # recoive en un seul sondage.
+                if (ligne["verdict_elu_els"] and job.avec_stabilite
+                        and ids_stab_autres and autres_par_barre):
+                    try:
+                        if session is None:
+                            session = _session_stabilite()
+                            session.open()
+
+                        cibles = {eid: info for eid, info in autres_par_barre.items()
+                                 if propriete_autres.get(eid) in ids_stab_autres
+                                 and eid in profil_autres_stab}
+                        cases_a: list[tuple[int, int, int]] = []
+                        if job.stabilite_approfondie:
+                            for eid, info in cibles.items():
+                                nperm_b, npos_b = info["eff"].shape[0], info["eff"].shape[1]
+                                for ip in range(nperm_b):
+                                    for pos in range(npos_b):
+                                        cases_a.append((eid, ip, pos))
+                        else:
+                            cases_a = [(eid, info["perm"], info["position"])
+                                      for eid, info in cibles.items()]
+
+                        pire_a = None
+                        for eid, perm, position in cases_a:
+                            if job.stop.is_set():
+                                break
+                            eff = autres_par_barre[eid]["eff"]
+                            torseur, my_dmf, mz_dmf = _torseur_dimensionnant(eff, perm, position)
+                            lib = libelles_elu[perm] if perm < len(libelles_elu) \
+                                else f"perm{perm + 1:03d}"
+                            bt = {"element": eid, "longueur_m": longueurs_autres.get(eid, 0.0),
+                                  "torseur": torseur, "my_debut_milieu_fin": my_dmf,
+                                  "mz_debut_milieu_fin": mz_dmf, "combinaison_gouvernante": lib,
+                                  "position_gouvernante_pct": positions_pct(eff.shape[1])[position]}
+                            coefs_f = selection_autres.get(
+                                propriete_autres[eid], {}).get("coefs") or {}
+                            try:
+                                entree_dict, _ = _entrees_classeur(
+                                    bt, nuance, coefs_f, False,
+                                    profil_force=profil_autres_stab[eid])
+                                entree = {"element": eid, **entree_dict}
+                                r = session.verifier(entree)
+                            except DimensionnementError as ex:
+                                r = {"element": eid, "erreur": str(ex)}
+                            if not r.get("erreur") and (
+                                    pire_a is None or r["taux_stabilite"] > pire_a["taux_stabilite"]):
+                                pire_a = {**r, "element_gouvernant": eid, "combinaison": lib,
+                                         "famille": sections[propriete_autres[eid]].get("nom")
+                                                   or f"section {propriete_autres[eid]}"}
+                        if pire_a is None and cases_a:
+                            pire_a = {"erreur": "aucun taux de stabilité lisible sur les "
+                                                "barres des autres familles cochées"}
+                        with job.lock:
+                            job.stab.setdefault(row["nom"], {})["autres"] = pire_a
+                    except BaseException as exc:                      # noqa: BLE001
+                        with job.lock:
+                            job.stab_erreur = str(exc)
+                        traceback.print_exc()
+
+                # stabilite EC3 des criteres GLOBAUX (elements nommes
+                # instab_bar_X, cf. commun/stabilite_globale.py) : verifies
+                # sur CHAQUE candidat qui passe ELU/ELS, comme le groupe et
+                # les autres familles — leurs efforts changent eux aussi avec
+                # la redistribution. Resultat range a cote des precedents,
+                # sous la meme cle candidat (`job.stab[nom]["globales"]`),
+                # pour un seul sondage cote page.
+                if ligne["verdict_elu_els"] and job.avec_stab_globale and criteres_globales:
+                    try:
+                        resultats_g = [
+                            _verifier_critere_stab_globale(c, resultat, sections_c, nuance,
+                                                           job.coefficient_stabilite)
+                            for c in criteres_globales if exploitable_stab_globale(c)]
+                        # « pire » = le plus au-dessus de SON PROPRE seuil (pas
+                        # forcement le plus haut taux brut : chaque critere
+                        # peut avoir son coefficient, cf. `coefficient_effectif`)
+                        pire_g, pire_depassement = None, None
+                        for r in resultats_g:
+                            if r.get("erreur") or r.get("taux_stabilite") is None:
+                                continue
+                            depassement = r["taux_stabilite"] / (r.get("coefficient_effectif") or 1.0)
+                            if pire_depassement is None or depassement > pire_depassement:
+                                pire_g, pire_depassement = r, depassement
+                        with job.lock:
+                            job.stab.setdefault(row["nom"], {})["globales"] = {
+                                "resultats": resultats_g, "pire": pire_g}
+                    except BaseException as exc:                      # noqa: BLE001
+                        with job.lock:
+                            job.stab_erreur = str(exc)
+                        traceback.print_exc()
+
         with job.lock:
             job.etat = "arrete" if job.stop.is_set() else "fini"
         progres("optim", "terminé")
@@ -2090,6 +2565,16 @@ def optim_demarrer(params: dict) -> dict:
     coefficient_stabilite = float(crit["coefficient_stabilite"]) if crit.get("coefficient_stabilite") else \
         cfg["critere_stabilite"]["coefficient"]
     coefs_stabilite, longueur_par_element = valider_coefs(params.get("coefs") or {})
+    # {section_id: {"elu": bool, "stabilite": bool, "coefs": dict}} — cles JSON
+    # forcement des chaines, reconverties en id de section ; "coefs" (Lfy/Lfz/
+    # Ldev de CETTE famille, saisis uniquement si sa case stabilite est cochee)
+    # passe par le meme validateur que celui du groupe optimise.
+    autres_familles = {}
+    for sid, sel in (params.get("autres_familles") or {}).items():
+        coefs_f, _ = valider_coefs(sel.get("coefs") or {})
+        autres_familles[int(sid)] = {"elu": bool(sel.get("elu")),
+                                     "stabilite": bool(sel.get("stabilite")),
+                                     "coefs": coefs_f}
     job = JobOptim(nom, params.get("elu") or "", params.get("els") or "",
                    section_id, fy_Pa, coefficient,
                    params.get("criteres_els") or {},
@@ -2098,9 +2583,8 @@ def optim_demarrer(params: dict) -> dict:
                    bool(params.get("stabilite_approfondie")),
                    params.get("avec_stabilite", True) is not False,
                    coefficient_els, coefficient_stabilite,
-                   # coche par defaut cote page (cf. JobOptim) : absente de la
-                   # requete, on retient le perimetre COMPLET, le cas sur
-                   params.get("elu_perimetre_complet", True) is not False)
+                   autres_familles, params.get("reglages_stab_globale") or {},
+                   params.get("avec_stab_globale", True) is not False)
     jid = uuid.uuid4().hex
     with OPTIM_JOBS_LOCK:
         for k in [k for k, j in OPTIM_JOBS.items() if j.etat != "en_cours"]:
@@ -2268,14 +2752,19 @@ class _CtxGlobal:
     def __init__(self, job: "JobGlobal", m, refs: dict, nuance: str,
                  familles: list[dict], perimetre: list[dict],
                  criteres_service: list[dict], nb_perm: int,
-                 libelles_elu: list[str], libelles_els: list[str] | None):
+                 libelles_elu: list[str], libelles_els: list[str] | None,
+                 criteres_globales: list[dict] | None = None):
         self.job = job
         self.m = m
         self.refs = refs
         self.nuance = nuance
         self.familles = familles
+        self._par_id = {f["section"]: f for f in familles}
         self.perimetre = perimetre
         self.criteres_service = criteres_service
+        # criteres de stabilite GLOBAUX (elements nommes instab_bar_X),
+        # decouverts une fois par `_optimiser_global` — cf. `_stabilite_globale`
+        self.criteres_globales = criteres_globales or []
         self.nb_perm = nb_perm
         self.libelles_elu = libelles_elu
         self.libelles_els = libelles_els
@@ -2413,11 +2902,16 @@ class _CtxGlobal:
         `profils_predim` : {id de famille: (famille Predim, nom)} pour les
         familles dont la designation catalogue est deja connue (celle qu'on est
         en train d'essayer) ; les autres sont resolues depuis leur profil GSA
-        par `_entrees_classeur`/`_profil_predim`, avec son repli catalogue."""
+        par `_entrees_classeur`/`_profil_predim`, avec son repli catalogue.
+
+        Le resultat porte aussi `par_famille` : {id de famille: son PROPRE
+        pire cas}, au meme prix (aucun appel Excel/session en plus) — utilise
+        par `_famille_la_plus_sollicitee` pour classer les familles entre
+        elles sans reevaluer la stabilite une 2e fois."""
         cases = self._cases_stabilite(detail)
         if not cases:
             return {"erreur": "aucune barre exploitable pour la stabilité"}
-        pire, erreurs = None, []
+        pire, par_famille, erreurs = None, {}, []
         for i, (f, eid, perm, position) in enumerate(cases):
             if self.stop():
                 break
@@ -2447,25 +2941,61 @@ class _CtxGlobal:
                 # remontee telle quelle si aucune barre ne repond : sans elle,
                 # un « aucun taux lisible » generique masquerait le diagnostic
                 erreurs.append(f"barre {eid} : {r['erreur']}")
-            elif pire is None or r["taux_stabilite"] > pire["taux_stabilite"]:
-                # torseur de LA case qui gouverne desormais la stabilite du
-                # perimetre — colonnes d'efforts de l'essai (cf. etat_courant)
-                pire = {**r, "element_gouvernant": eid, "famille": f["section"],
-                        "famille_nom": f["nom"], "combinaison": lib,
-                        "my_debut_milieu_fin": my_dmf, "mz_debut_milieu_fin": mz_dmf,
-                        **_valeurs_torseur(eff, perm, position)}
+                continue
+            # torseur de LA case qui gouverne desormais la stabilite de CETTE
+            # famille — colonnes d'efforts de l'essai (cf. etat_courant)
+            cand = {**r, "element_gouvernant": eid, "famille": f["section"],
+                    "famille_nom": f["nom"], "combinaison": lib,
+                    "my_debut_milieu_fin": my_dmf, "mz_debut_milieu_fin": mz_dmf,
+                    **_valeurs_torseur(eff, perm, position)}
+            if f["section"] not in par_famille \
+               or cand["taux_stabilite"] > par_famille[f["section"]]["taux_stabilite"]:
+                par_famille[f["section"]] = cand
+            if pire is None or cand["taux_stabilite"] > pire["taux_stabilite"]:
+                pire = cand
         if pire is None:
             return {"erreur": erreurs[0] if erreurs
                     else "aucun taux de stabilité lisible sur ces barres"}
+        pire["par_famille"] = par_famille
         return pire
 
+    # ------------------------------------------ stabilite EC3 GLOBALE
+    def _stabilite_globale(self) -> list[dict]:
+        """Verifie tous les criteres de stabilite globaux (elements nommes
+        instab_bar_X, cf. commun/stabilite_globale.py) dans l'etat COURANT du
+        modele — meme demarche que `stabilite_globale_verifier` (route
+        `/api/stabilite-globale`), mais sur les tables/resultats DEJA en
+        memoire (pas de re-ouverture du modele) : un essai de l'algorithme a
+        deja fait l'analyse GSA et lu les sections, ca n'a pas a etre refait
+        pour ces criteres, qui portent sur des elements INDEPENDANTS des
+        familles en cours d'optimisation.
+
+        Renvoie une ligne par critere ACTIF et bien forme, au meme format que
+        `_verifier_critere_stab_globale` (taux_stabilite/erreur/...)."""
+        if not self.criteres_globales:
+            return []
+        sections = sections_acier(self.m, fy_Pa=self.fy_force, source_av="gsa")
+        resultat = self.m._result(self.refs["ELU"])
+        return [_verifier_critere_stab_globale(c, resultat, sections, self.nuance,
+                                               self.job.coefficient_stabilite)
+               for c in self.criteres_globales if exploitable_stab_globale(c)]
+
     # ------------------------------------------- etat courant du modele
-    def etat_courant(self, profils_predim: dict | None = None) -> dict:
-        """Verdict de l'etat COURANT du modele (deja analyse) : ELU sur tout le
-        perimetre, ELS global, et stabilite si elle est prise en compte — dans
-        ce cas seulement quand ELU et ELS passent deja (meme economie que
-        l'onglet Optimisation : inutile de payer Excel pour un etat deja
-        recale)."""
+    def _evaluer_complet(self, profils_predim: dict | None = None
+                         ) -> tuple[dict, dict, dict | None]:
+        """(etat, detail, stab) de l'etat COURANT du modele (deja analyse) : ELU
+        sur tout le perimetre, ELS global, et stabilite si elle est prise en
+        compte — dans ce cas seulement quand ELU et ELS passent deja (meme
+        economie que l'onglet Optimisation : inutile de payer Excel pour un
+        etat deja recale).
+
+        `detail`/`stab` (bruts, jamais serialises) sont le sous-produit de ce
+        calcul dont `cout` a besoin (taux ELU et de stabilite PAR FAMILLE,
+        cf. `_elu`/`_stabilite`) — les exposer ici evite a un appelant qui en a
+        besoin (`evaluer_configuration`, algorithme genetique) de refaire un
+        second appel a `_stabilite`, qui coute une verification Excel/session
+        par barre. `etat_courant` reste le point d'entree pour les appelants
+        qui ne veulent que le verdict (les deux autres algorithmes)."""
         resume, detail = self._elu()
         els = _bilan_els(self.m, self.refs.get("ELS"), self.criteres_service,
                          self.libelles_els, self.job.coefficient_els)
@@ -2502,7 +3032,16 @@ class _CtxGlobal:
             "classe_stab": None,
             "my_debut_milieu_fin": None, "mz_debut_milieu_fin": None,
             **_prefixer("stab", _EFFORT_VIDE),
+            # stabilite EC3 GLOBALE (elements nommes instab_bar_X) : une ligne
+            # par critere actif (`criteres_stab_globale`), et le pire taux
+            # retenu pour le verdict (`taux_stab_globale`) — cf. plus bas.
+            # Case « prendre en compte » INDEPENDANTE de celle de la
+            # stabilite par barre (`avec_stab_globale`, cf. son champ sur
+            # JobGlobal) : les deux mecanismes se decochent separement.
+            "criteres_stab_globale": [], "taux_stab_globale": None,
+            "erreur_stab_globale": None,
         }
+        stab: dict | None = None
         if ok_elu and ok_els and self.job.avec_stabilite:
             stab = self._stabilite(detail, profils_predim or {})
             if stab.get("erreur"):
@@ -2523,18 +3062,54 @@ class _CtxGlobal:
                     **_prefixer("stab", {cle: stab.get(cle) for cle in
                                          ("N_kN", "Vy_kN", "Vz_kN", "Mxx_kNm",
                                           "My_kNm", "Mz_kNm", "lieu_pct")}))
+        # « pire » = le plus au-dessus de SON PROPRE seuil (pas forcement le
+        # plus haut taux brut : chaque critere peut avoir son coefficient,
+        # cf. `coefficient_effectif`) — meme logique que le bloc equivalent
+        # de `_extraire_optim`.
+        depassement_globale = None
+        if ok_elu and ok_els and self.job.avec_stab_globale:
+            resultats_g = self._stabilite_globale()
+            etat["criteres_stab_globale"] = resultats_g
+            erreurs_g = [r for r in resultats_g
+                        if r.get("erreur") or r.get("taux_stabilite") is None]
+            if erreurs_g:
+                etat["erreur_stab_globale"] = erreurs_g[0].get("erreur") or \
+                    "aucun taux de stabilité globale lisible"
+            else:
+                pire_g = None
+                for r in resultats_g:
+                    d = r["taux_stabilite"] / (r.get("coefficient_effectif") or 1.0)
+                    if depassement_globale is None or d > depassement_globale:
+                        depassement_globale, pire_g = d, r
+                if pire_g is not None:
+                    etat["taux_stab_globale"] = pire_g["taux_stabilite"]
         # verdict : la stabilite ne recale un etat que si elle a pu etre lue —
         # une erreur Excel laisse le verdict indetermine (None), jamais un OK
-        # silencieux
+        # silencieux. Meme principe pour la stabilite GLOBALE : un critere
+        # actif dont le taux n'a pas pu etre lu rend le verdict indetermine,
+        # il ne le laisse pas passer silencieusement. Les deux mecanismes
+        # sont INDEPENDANTS (chacun sa case « prendre en compte ») : dechoche
+        # l'un ne rend pas l'autre indetermine.
         if not (ok_elu and ok_els):
             etat["ok"] = False
-        elif not self.job.avec_stabilite:
-            etat["ok"] = True
-        elif etat["taux_stabilite"] is not None:
-            etat["ok"] = etat["taux_stabilite"] <= self.job.coefficient_stabilite
         else:
-            etat["ok"] = None
-        return etat
+            indetermine = ((self.job.avec_stabilite and etat["taux_stabilite"] is None)
+                          or (self.job.avec_stab_globale and etat["erreur_stab_globale"]))
+            if indetermine:
+                etat["ok"] = None
+            else:
+                ok_stab = (not self.job.avec_stabilite
+                          or etat["taux_stabilite"] <= self.job.coefficient_stabilite)
+                ok_stab_globale = (not self.job.avec_stab_globale
+                                  or depassement_globale is None
+                                  or depassement_globale <= 1.0)
+                etat["ok"] = ok_stab and ok_stab_globale
+        return etat, detail, stab
+
+    def etat_courant(self, profils_predim: dict | None = None) -> dict:
+        """Verdict de l'etat COURANT du modele — cf. `_evaluer_complet`, dont
+        c'est le seul champ dont la plupart des appelants ont besoin."""
+        return self._evaluer_complet(profils_predim)[0]
 
     # ------------------------------------------ operations des algorithmes
     def candidats(self, f: dict) -> list[dict]:
@@ -2577,12 +3152,12 @@ class _CtxGlobal:
             f["feuille_catalogue"], row["nom"])}
         return {**ligne, **self.etat_courant(predim)}
 
-    def figer_famille(self, f: dict, retenue: dict | None) -> dict:
-        """Remet la famille sur la section RETENUE (ou sur sa section d'origine
-        si aucune n'a passe) et relance l'analyse : les familles optimisees
-        ensuite travaillent sur la structure DEJA allegee, et l'etat final du
-        modele est celui du dernier candidat accepte — jamais celui du dernier
-        candidat essaye, qui vient d'echouer."""
+    def _appliquer_retenue(self, f: dict, retenue: dict | None) -> bool:
+        """Remet la famille `f` sur la section RETENUE (ou son origine) si ce
+        n'est pas deja le cas, et relance l'analyse : etape commune a
+        `figer_famille` (fin de famille) et `_revenir` (retour arriere apres
+        un essai en echec, cf. `_algo_plus_sollicite`). Renvoie True si cette
+        analyse a echoue."""
         profil = (retenue.get("profil_gsa") or retenue["nom"]) if retenue \
             else f["profil_initial"]
         echec_analyse = False
@@ -2594,13 +3169,23 @@ class _CtxGlobal:
             # laisse ici, et `m._result()` renverrait sinon les resultats de la
             # section PRECEDENTE sans que rien ne le signale
             echec_analyse = not all(t["ok"] for t in self.m.analyse())
-        masse = float(retenue["masse_kg_m"]) if retenue else f["masse_initiale_kg_m"]
-        f["_masse_courante_kg_m"] = masse
+        f["_masse_courante_kg_m"] = float(retenue["masse_kg_m"]) if retenue \
+            else f["masse_initiale_kg_m"]
+        return echec_analyse
+
+    def figer_famille(self, f: dict, retenue: dict | None) -> dict:
+        """Remet la famille sur la section RETENUE (ou sur sa section d'origine
+        si aucune n'a passe) et relance l'analyse : les familles optimisees
+        ensuite travaillent sur la structure DEJA allegee, et l'etat final du
+        modele est celui du dernier candidat accepte — jamais celui du dernier
+        candidat essaye, qui vient d'echouer."""
+        echec_analyse = self._appliquer_retenue(f, retenue)
+        masse = f["_masse_courante_kg_m"]
         gain = f["masse_initiale_kg_m"] - masse
         maj = {
             "etat": "terminée",
             "nom_retenu": retenue["nom"] if retenue else None,
-            "profil_retenu": profil,
+            "profil_retenu": f["_dernier_profil"],
             "masse_retenue_kg_m": round(masse, 2),
             "reduction_pct": round(100.0 * (1.0 - float(retenue["aire_m2"])
                                             / f["aire_initiale_m2"]), 1)
@@ -2615,8 +3200,93 @@ class _CtxGlobal:
         self.job.majer_famille(f["section"], maj)
         return maj
 
+    def _revenir(self, f: dict, retenue: dict | None) -> None:
+        """Comme `figer_famille`, mais SANS toucher au bilan (la famille reste
+        candidate aux tours suivants) : utilise par `_algo_plus_sollicite`
+        apres un essai en echec qui ne l'epuise pas encore. L'etat du modele
+        doit rester COHERENT avant de determiner l'endroit le plus sollicite
+        au tour suivant — `essayer` fixe la section du candidat qu'on lui
+        donne mais ne revient jamais en arriere tout seul en cas d'echec."""
+        self._appliquer_retenue(f, retenue)
+
     def journaliser(self, ligne: dict) -> None:
         self.job.ajouter_essai(ligne)
+
+    # --------------------------------- operations pour un algorithme genetique
+    def poser_sections(self, genes: dict[int, dict | None]) -> None:
+        """Pose en une fois les sections de PLUSIEURS familles — un gene par
+        famille de `genes` (une ligne de `candidats()`, ou None pour la section
+        D'ORIGINE) —, SANS relancer l'analyse (cf. `analyser`).
+
+        `essayer` couple pose + analyse pour UNE famille ; un algorithme qui
+        doit evaluer un INDIVIDU complet (plusieurs familles a la fois, une
+        seule analyse GSA — cf. `evaluer_configuration`) a besoin de poser
+        toutes les sections d'abord. Une famille absente de `genes` est
+        laissee telle quelle."""
+        for f in self.familles:
+            if f["section"] not in genes:
+                continue
+            row = genes[f["section"]]
+            profil = (row.get("profil_gsa") or row["nom"]) if row else f["profil_initial"]
+            if f.get("_dernier_profil") != profil:
+                self.m.set_section_profile(f["prop_id"], profil)
+                f["_dernier_profil"] = profil
+            f["_masse_courante_kg_m"] = float(row["masse_kg_m"]) if row \
+                else f["masse_initiale_kg_m"]
+
+    def analyser(self) -> bool:
+        """Relance l'analyse GSA sur l'etat pose par `poser_sections` ; True si
+        elle a reussi."""
+        return all(t["ok"] for t in self.m.analyse())
+
+    def cout(self, etat: dict, stab: dict | None, params: ParametresCout) -> dict:
+        """Fonction cout (`commun/opti/cout.py`) de l'etat COURANT : la masse du
+        perimetre optimise, penalisee si l'ELU, la stabilite ou l'ELS sont
+        depasses — 0 penalite (cout = masse) si tout est tenu.
+
+        Taux normalises PAR LEUR PROPRE COEFFICIENT (`taux / coefficient`,
+        meme technique que `_famille_la_plus_sollicitee`) : la penalite de
+        `cout.py` demarre a taux=1, alors que le verdict `ok` de l'appli
+        demarre a `coefficient` (marge de dimensionnement, ex. 90 %) — sans
+        cette normalisation, un individu deja EN ECHEC cote `ok` pourrait
+        afficher un cout sans aucune penalite. Resolution PAR FAMILLE (un taux
+        ELU + un taux de stabilite par famille du perimetre) plutot que par
+        triplet permutation/position/element (cf. `commun/opti/extraction.py`,
+        pense pour des etudes hors-ligne) : `_elu`/`_stabilite` la calculent
+        deja pour classer les familles entre elles, aucun appel GSA/Excel
+        supplementaire ici. La stabilite GLOBALE (instab_bar_X) n'a pas de
+        terme dans `cout.py` : elle continue de gater `etat["ok"]`, mais pas
+        le cout."""
+        coef_elu = self.job.coefficient or 1.0
+        coef_stab = self.job.coefficient_stabilite or 1.0
+        coef_els = self.job.coefficient_els or 1.0
+        taux_elu = [r["taux"] / coef_elu
+                   for r in (etat.get("taux_elu_par_famille") or {}).values()]
+        taux_stab = ([r["taux_stabilite"] / coef_stab
+                     for r in (stab or {}).get("par_famille", {}).values()]
+                    if self.job.avec_stabilite else [])
+        taux_els = [etat["taux_els"] / coef_els] if etat.get("taux_els") is not None else []
+        resultat = cout_configuration(self.poids_perimetre_kg(), taux_elu, taux_stab,
+                                      taux_els, params)
+        return {"cout_kg": round(resultat["cout_kg"], 1)}
+
+    def evaluer_configuration(self, genes: dict[int, dict | None],
+                              params_cout: ParametresCout) -> dict:
+        """Pose un INDIVIDU complet (plusieurs familles a la fois, cf.
+        `poser_sections`), analyse UNE fois, et renvoie une ligne de journal
+        avec le cout en plus du contrat habituel de `essayer` — necessaire a
+        l'algorithme genetique, qui evalue une combinaison de familles d'un
+        coup plutot qu'une famille apres l'autre."""
+        self.poser_sections(genes)
+        poids = self.poids_perimetre_kg()
+        if not self.analyser():
+            return {"poids_modele_kg": poids, "ok": False, "cout_kg": None,
+                    "erreur": "Analyse GSA en échec avec cette configuration."}
+        predim = {sid: _nom_predim_depuis_catalogue(self._par_id[sid]["feuille_catalogue"],
+                                                    row["nom"])
+                 for sid, row in genes.items() if row is not None}
+        etat, _detail, stab = self._evaluer_complet(predim)
+        return {"poids_modele_kg": poids, **etat, **self.cout(etat, stab, params_cout)}
 
 
 # ------------------------------------------------------------- algorithmes
@@ -2667,6 +3337,335 @@ def _algo_escalier(ctx: _CtxGlobal) -> None:
         ctx.figer_famille(f, retenue)
 
 
+def _famille_la_plus_sollicitee(ctx: _CtxGlobal, actives: list[dict]) -> dict | None:
+    """Parmi `actives`, la famille dont un critere NON global — ELU ou
+    stabilite par barre, jamais la stabilite globale instab_bar_X qui ne
+    designe aucune famille a modifier — est le plus proche de son seuil : le
+    ratio taux/seuil le plus eleve, pas le taux brut, pour comparer
+    equitablement des criteres a seuils differents (coefficient ELU vs
+    coefficient de stabilite). Utilise par `_algo_plus_sollicite`.
+
+    Reevalue l'ELU (et la stabilite si prise en compte) sur l'etat COURANT du
+    modele — un cout en plus de celui deja paye par `essayer` sur l'etat
+    RESULTANT de l'essai, cf. la note de cout dans `_algo_plus_sollicite`."""
+    resume, detail = ctx._elu()
+    sections_actives = {f["section"] for f in actives}
+    par_id = {f["section"]: f for f in actives}
+    meilleure_id, meilleur_ratio = None, -1.0
+    for sid, r in resume["par_famille"].items():
+        if sid not in sections_actives:
+            continue
+        ratio = r["taux"] / ctx.job.coefficient
+        if ratio > meilleur_ratio:
+            meilleure_id, meilleur_ratio = sid, ratio
+    if ctx.job.avec_stabilite:
+        stab = ctx._stabilite(detail, {})
+        for sid, r in (stab.get("par_famille") or {}).items():
+            if sid not in sections_actives:
+                continue
+            ratio = r["taux_stabilite"] / ctx.job.coefficient_stabilite
+            if ratio > meilleur_ratio:
+                meilleure_id, meilleur_ratio = sid, ratio
+    return par_id.get(meilleure_id)
+
+
+def _algo_plus_sollicite(ctx: _CtxGlobal) -> None:
+    """A chaque etape, identifie — sur la structure ENTIERE — la famille la
+    plus sollicitee au sens des criteres NON globaux (ELU et stabilite par
+    barre ; jamais la stabilite globale instab_bar_X, qui porte sur des
+    elements independants des familles et continue seulement a GATER chaque
+    essai comme d'habitude, cf. `etat_courant`), et ne descend QUE celle-la
+    d'une section. La structure est reevaluee entierement apres chaque essai
+    — une famille allegee peut redistribuer les efforts et rendre une AUTRE
+    famille plus critique : contrairement a `_algo_escalier`, l'ordre n'est
+    donc jamais fige a l'avance, il decoule de l'etat courant du modele.
+
+    Une famille reste en lice tant qu'elle a des candidats ET moins de
+    `profondeur` echecs CONSECUTIFS — meme tolerance et meme raison que
+    l'escalier (un catalogue melange hauteur et epaisseur, une section plus
+    legere d'une autre serie peut passer la ou la precedente a echoue).
+
+    Un essai en echec est TOUJOURS annule avant le tour suivant (retour a la
+    derniere section acceptee, `_revenir`) : sans ca, l'etat casse laisse par
+    un echec fausserait aussi bien le classement que la verification d'une
+    AUTRE famille au tour suivant. L'algorithme s'arrete quand plus aucune
+    famille active ne reste : « jusqu'a ce que plus rien ne fonctionne ».
+
+    Cout : une evaluation ELU (+ stabilite si prise en compte) de PLUS par
+    tour, dediee au classement, en plus de celle que fait deja `essayer` sur
+    l'etat resultant de l'essai — deux etats du modele differents
+    (avant/apres), donc pas mutualisables. Comme le mode stabilite
+    approfondie, cet algorithme privilegie la justesse a la vitesse."""
+    candidats = {f["section"]: ctx.candidats(f) for f in ctx.familles}
+    index = {f["section"]: 0 for f in ctx.familles}
+    ko = {f["section"]: 0 for f in ctx.familles}
+    retenue: dict[int, dict | None] = {f["section"]: None for f in ctx.familles}
+    epuisees: set[int] = set()
+    demarrees: set[int] = set()
+    for f in ctx.familles:
+        if not f.get("feuille_catalogue"):
+            ctx.job.majer_famille(f["section"], {
+                "etat": "non optimisable",
+                "message": f"aucun catalogue comparable pour {f['profil_initial']!r}"})
+            epuisees.add(f["section"])
+
+    while not ctx.stop():
+        actives = [f for f in ctx.familles
+                  if f["section"] not in epuisees
+                  and index[f["section"]] < len(candidats[f["section"]])]
+        if not actives:
+            break
+        f = _famille_la_plus_sollicitee(ctx, actives)
+        if f is None:
+            break
+        sid = f["section"]
+        if sid not in demarrees:
+            ctx.job.majer_famille(sid, {"etat": "en cours",
+                                        "nb_candidats": len(candidats[sid])})
+            demarrees.add(sid)
+        row = candidats[sid][index[sid]]
+        index[sid] += 1
+        progres("global",
+                f"{f['nom']} — {row['nom']} (le plus sollicité) : "
+                "analyse GSA + ELU/ELS…")
+        ligne = ctx.essayer(f, row)
+        ctx.journaliser(ligne)
+        if ligne.get("ok"):
+            retenue[sid] = row
+            ko[sid] = 0
+            continue
+        ko[sid] += 1
+        epuise = index[sid] >= len(candidats[sid])
+        if ko[sid] >= ctx.job.profondeur or epuise:
+            if ko[sid] >= ctx.job.profondeur:
+                ctx.job.majer_famille(sid, {
+                    "message": f"{ko[sid]} sections consécutives en échec — "
+                               "arrêt de cette famille"})
+            ctx.figer_famille(f, retenue[sid])
+            epuisees.add(sid)
+        else:
+            ctx._revenir(f, retenue[sid])
+
+    for f in ctx.familles:
+        sid = f["section"]
+        if sid in epuisees:
+            continue
+        if sid in demarrees:
+            ctx.figer_famille(f, retenue[sid])
+        elif not ctx.stop():
+            ctx.job.majer_famille(sid, {
+                "message": "jamais la plus sollicitée : aucun essai nécessaire"})
+            ctx.figer_famille(f, retenue[sid])
+
+
+# Reglages PROPRES a l'algorithme genetique, reglables sur la page (encadre
+# « Paramètres génétiques »). Volontairement DISTINCTS de `profondeur`, qui
+# reste le reglage de la descente famille par famille (escalier / plus
+# sollicite) : une population n'a pas de « sections consecutives en echec ».
+GENETIQUE_DEFAUTS = {
+    "population": 24,        # individus evalues par generation
+    "generations": 60,       # borne dure sur le nombre de generations
+    "stagnation": 10,        # generations sans amelioration avant l'arret
+    "mutation_pct": 15.0,    # probabilite de muter CHAQUE gene d'un enfant
+    "croisement_pct": 90.0,  # probabilite de croiser deux parents (sinon clone)
+}
+PARAMS_COUT_GENETIQUE = ParametresCout()
+
+
+def _valider_genetique(params: dict | None) -> dict:
+    """Reglages genetiques de la page, bornes puis completes par leurs valeurs
+    par defaut. Bornes : une population de 2 individus au moins (un tournoi
+    n'aurait sinon personne a comparer), et des taux dans [0, 100] %."""
+    valides = dict(GENETIQUE_DEFAUTS)
+    for cle, mini, maxi in (("population", 2, 500), ("generations", 1, 1000),
+                            ("stagnation", 1, 1000)):
+        valeur = (params or {}).get(cle)
+        if valeur not in (None, ""):
+            try:
+                valides[cle] = max(mini, min(maxi, int(valeur)))
+            except (TypeError, ValueError):
+                pass
+    for cle in ("mutation_pct", "croisement_pct"):
+        valeur = (params or {}).get(cle)
+        if valeur not in (None, ""):
+            try:
+                valides[cle] = max(0.0, min(100.0, float(valeur)))
+            except (TypeError, ValueError):
+                pass
+    return valides
+
+
+def _algo_genetique(ctx: _CtxGlobal) -> None:
+    """Recherche par ALGORITHME GENETIQUE sur TOUTES les familles A LA FOIS —
+    contrairement a l'escalier et au « plus sollicité », qui ne changent
+    jamais qu'UNE SEULE famille par essai, un individu ici porte une section
+    par famille (`_CtxGlobal.evaluer_configuration`) : les familles sont donc
+    cherchees EN COMBINAISON, pas les unes apres les autres — la dependance a
+    l'ORDRE choisi qui caracterise l'escalier ([[comparaison-escalade-pratt]],
+    facteur 3,4 sur le meme treillis) n'existe plus ici.
+
+    FITNESS = la fonction cout (`_CtxGlobal.cout`, cf. `commun/opti/cout.py`),
+    PAS un simple poids : contrairement aux deux autres algorithmes, qui ne
+    retiennent jamais qu'un candidat verifiant TOUT (essai rejete sinon), un
+    individu genetique PEUT violer un critere — la penalite (lissee) guide
+    quand meme la recherche vers le domaine admissible au lieu de rejeter
+    l'essai en bloc. Un individu qui verifie tout a un cout EXACTEMENT egal a
+    sa masse (aucune penalite).
+
+    REPRESENTATION : {section de famille: indice dans `candidats(f)`, ou -1
+    pour la section D'ORIGINE} — jamais une section plus LOURDE que l'origine
+    (meme catalogue que les deux autres algorithmes, deja filtre par
+    `candidats`). SELECTION par tournoi (3 individus tires au sort, le
+    meilleur cout gagne) ; CROISEMENT uniforme (chaque gene vient au hasard
+    d'un parent ou de l'autre) ; MUTATION par « fluage » (+-1 cran dans le
+    catalogue, 70 % du temps) ou tirage complet (30 %) ; ELITISME (le meilleur
+    individu d'une generation est toujours reconduit tel quel).
+
+    REGLAGES : `job.genetique` (population, generations, stagnation, taux de
+    mutation et de croisement — cf. `GENETIQUE_DEFAUTS`), saisis dans l'encadre
+    « Paramètres génétiques » de la page. `profondeur` n'est PAS utilisee ici :
+    elle compte des sections consecutives en echec, notion qui n'a pas de sens
+    pour une population — l'arret par stagnation a son propre reglage.
+
+    ARRET : `stagnation` generations consecutives sans amelioration du meilleur
+    cout, ou `generations` generations, ou catalogue de toutes les familles
+    epuise (population entierement figee sur -1).
+
+    A la fin, chaque famille est figee (`figer_famille`) sur le gene du
+    MEILLEUR individu trouve — meme mecanique que les deux autres
+    algorithmes, donc le bilan par famille fonctionne sans adaptation."""
+    for f in ctx.familles:
+        if not f.get("feuille_catalogue"):
+            ctx.job.majer_famille(f["section"], {
+                "etat": "non optimisable",
+                "message": f"aucun catalogue comparable pour {f['profil_initial']!r}"})
+    actives = [f for f in ctx.familles if f.get("feuille_catalogue")]
+    if not actives:
+        return
+
+    candidats = {f["section"]: ctx.candidats(f) for f in actives}
+    for f in actives:
+        ctx.job.majer_famille(f["section"], {
+            "etat": "en cours", "nb_candidats": len(candidats[f["section"]])})
+
+    # cout de l'etat D'ORIGINE (le modele n'a encore ete touche par aucun
+    # essai a ce stade) : sert de PLAFOND au graphique cote page (app.js::
+    # dessinerGrapheGlobal n'affiche jamais un individu plus cher que ca).
+    etat0, _detail0, stab0 = ctx._evaluer_complet()
+    cout_initial = ctx.cout(etat0, stab0, PARAMS_COUT_GENETIQUE)["cout_kg"]
+    with ctx.job.lock:
+        ctx.job.meta["cout_initial_kg"] = cout_initial
+
+    reglages = ctx.job.genetique
+    taille_population = int(reglages["population"])
+    generations_max = int(reglages["generations"])
+    stagnation_max = int(reglages["stagnation"])
+    proba_mutation = float(reglages["mutation_pct"]) / 100.0
+    proba_croisement = float(reglages["croisement_pct"]) / 100.0
+
+    rng = random.Random()
+
+    def gene_aleatoire(sid: int) -> int:
+        n = len(candidats[sid])
+        return rng.randint(-1, n - 1) if n else -1
+
+    def individu_aleatoire() -> dict[int, int]:
+        return {f["section"]: gene_aleatoire(f["section"]) for f in actives}
+
+    def row_de(sid: int, allele: int) -> dict | None:
+        return candidats[sid][allele] if allele is not None and allele >= 0 else None
+
+    def genes_lignes(individu: dict[int, int]) -> dict[int, dict | None]:
+        return {sid: row_de(sid, allele) for sid, allele in individu.items()}
+
+    def tournoi(evalues: list[tuple[float, dict[int, int]]]) -> dict[int, int]:
+        echantillon = rng.sample(evalues, min(3, len(evalues)))
+        return min(echantillon, key=lambda t: t[0])[1]
+
+    def croiser(a: dict[int, int], b: dict[int, int]) -> dict[int, int]:
+        if rng.random() > proba_croisement:
+            return dict(a)
+        return {sid: (a[sid] if rng.random() < 0.5 else b[sid]) for sid in a}
+
+    def muter(individu: dict[int, int]) -> dict[int, int]:
+        resultat = dict(individu)
+        for f in actives:
+            sid = f["section"]
+            if rng.random() >= proba_mutation:
+                continue
+            n = len(candidats[sid])
+            if not n:
+                continue
+            if rng.random() < 0.7:                      # fluage : +-1 cran
+                resultat[sid] = max(-1, min(n - 1, resultat[sid] + rng.choice((-1, 1))))
+            else:                                         # sinon : tirage complet
+                resultat[sid] = rng.randint(-1, n - 1)
+        return resultat
+
+    etat_boucle = {"generation": 0}
+
+    def evaluer(individu: dict[int, int], indice: int) -> dict:
+        genes = genes_lignes(individu)
+        generation = etat_boucle["generation"]
+        ligne = {
+            "famille": None, "famille_nom": "Algorithme génétique", "ordre": None,
+            "nom": f"génération {generation} · individu {indice}", "profil_gsa": "",
+            "masse_kg_m": None, "aire_m2": None, "reduction_pct": None,
+            "masse_gagnee_kg_m": None, "masse_gagnee_kg_total": None,
+            "generation": generation, "individu": indice,
+            "resume": " · ".join(
+                f"{ctx._par_id[sid]['nom']} = " + (row["nom"] if row else "origine")
+                for sid, row in genes.items()),
+            **ctx.evaluer_configuration(genes, PARAMS_COUT_GENETIQUE),
+        }
+        ctx.journaliser(ligne)
+        return ligne
+
+    population = [{f["section"]: -1 for f in actives}]        # etat d'origine
+    while len(population) < taille_population:
+        population.append(individu_aleatoire())
+
+    meilleur_individu: dict[int, int] | None = None
+    meilleur_cout = math.inf
+    stagnation = 0
+    for generation in range(1, generations_max + 1):
+        if ctx.stop():
+            break
+        etat_boucle["generation"] = generation
+        evalues: list[tuple[float, dict[int, int]]] = []
+        arret = False
+        for i, individu in enumerate(population):
+            if ctx.stop():
+                arret = True
+                break
+            progres("global",
+                    f"génétique — génération {generation}/{generations_max}, "
+                    f"individu {i + 1}/{len(population)}…", i, len(population))
+            ligne = evaluer(individu, i + 1)
+            cout = ligne.get("cout_kg")
+            evalues.append((cout if cout is not None else math.inf, individu))
+        if evalues:
+            evalues.sort(key=lambda t: t[0])
+            if evalues[0][0] < meilleur_cout - 1e-9:
+                meilleur_cout, meilleur_individu = evalues[0]
+                stagnation = 0
+            else:
+                stagnation += 1
+        if arret or not evalues:
+            break
+        if stagnation >= stagnation_max:
+            break
+        nouvelle = [evalues[0][1]]                             # elitisme
+        while len(nouvelle) < len(population):
+            enfant = croiser(tournoi(evalues), tournoi(evalues))
+            nouvelle.append(muter(enfant))
+        population = nouvelle
+
+    for f in actives:
+        allele = (meilleur_individu or {}).get(f["section"], -1)
+        ctx.figer_famille(f, row_de(f["section"], allele))
+
+
 ALGOS_GLOBAUX: dict[str, dict] = {
     "escalier": {
         "libelle": "Escalier (famille par famille)",
@@ -2677,6 +3676,35 @@ ALGOS_GLOBAUX: dict[str, dict] = {
                         "retenue reste en place pour les familles suivantes : "
                         "l'ordre change le résultat."),
         "fonction": _algo_escalier,
+    },
+    "plus_sollicite": {
+        "libelle": "Le plus sollicité d'abord (ordre dynamique)",
+        "description": ("À chaque étape, la famille la plus proche de son "
+                        "seuil (ELU ou stabilité par barre — jamais la "
+                        "stabilité globale) est réduite d'une section, puis "
+                        "toute la structure est réévaluée pour retrouver le "
+                        "nouvel endroit le plus sollicité : l'ordre n'est "
+                        "donc pas fixé à l'avance, il dépend de l'état "
+                        "courant du modèle. Une famille est écartée après 10 "
+                        "échecs consécutifs ou un catalogue épuisé. Plus lent "
+                        "que l'escalier (l'état le plus sollicité est "
+                        "recalculé à chaque essai)."),
+        "fonction": _algo_plus_sollicite,
+    },
+    "genetique": {
+        "libelle": "Algorithme génétique (toutes les familles à la fois)",
+        "description": ("Recherche par population : chaque individu porte une "
+                        "section par famille à la fois, jugé par la fonction "
+                        "coût (masse pénalisée si l'ELU, la stabilité ou l'ELS "
+                        "sont dépassés — un individu qui vérifie tout coûte "
+                        "exactement sa masse). Contrairement aux deux "
+                        "algorithmes ci-dessus, les familles sont cherchées EN "
+                        "COMBINAISON, pas les unes après les autres : aucune "
+                        "dépendance à l'ordre choisi. Ses réglages lui sont "
+                        "propres (encadré « Paramètres génétiques ») ; la "
+                        "profondeur, qui compte des sections consécutives en "
+                        "échec, ne s'applique pas à une population."),
+        "fonction": _algo_genetique,
     },
 }
 
@@ -2693,7 +3721,10 @@ class JobGlobal:
                  avec_stabilite: bool, stabilite_approfondie: bool,
                  elu_perimetre_complet: bool,
                  coefficient_els: float = 1.0,
-                 coefficient_stabilite: float = 1.0):
+                 coefficient_stabilite: float = 1.0,
+                 reglages_stab_globale: dict | None = None,
+                 avec_stab_globale: bool = True,
+                 genetique: dict | None = None):
         self.nom = nom
         self.elu = elu
         self.els = els
@@ -2702,7 +3733,12 @@ class JobGlobal:
         # l'algorithme escalier, pas un detail d'affichage
         self.familles = familles
         self.algo = algo
+        # profondeur : sections consecutives en echec avant de passer a la
+        # famille suivante — propre a la descente famille par famille
+        # (escalier, plus sollicite). L'algorithme genetique l'ignore : ses
+        # reglages a lui sont dans `genetique` (cf. `_algo_genetique`).
         self.profondeur = profondeur
+        self.genetique = _valider_genetique(genetique)
         self.fy_Pa = fy_Pa
         self.coefficient = coefficient
         self.coefficient_els = coefficient_els
@@ -2717,6 +3753,14 @@ class JobGlobal:
         # seulement celles qu'on optimise (plus lent, mais couvre les familles
         # figees qui subissent la redistribution)
         self.elu_perimetre_complet = elu_perimetre_complet
+        # longueurs de flambement/deversement des criteres de stabilite
+        # GLOBAUX (elements nommes instab_bar_X) — meme convention que
+        # `JobOptim.reglages_stab_globale`.
+        self.reglages_stab_globale = reglages_stab_globale or {}
+        # case « prendre en compte » PROPRE aux criteres globaux — cf.
+        # `JobOptim.avec_stab_globale` (meme independance vis-a-vis de
+        # `avec_stabilite`)
+        self.avec_stab_globale = avec_stab_globale
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.essais: list[dict] = []       # journal : une ligne par candidat essaye
@@ -2764,6 +3808,11 @@ def _optimiser_global(job: JobGlobal) -> None:
             m.check_analysis_setup()
             refs = refs_elu_els(m, job.elu, job.els)
             criteres_service = _criteres_els(m, job.reglages_els)
+            # criteres de stabilite GLOBAUX (elements nommes instab_bar_X,
+            # cf. commun/stabilite_globale.py) : decouverts une fois, comme
+            # les criteres ELS — verifies a chaque etat courant du modele
+            # (`_CtxGlobal._stabilite_globale`), donc a chaque essai.
+            criteres_globales = _stab_globale_du_modele(m, job.reglages_stab_globale)
             nuance = _nuance_acier(m.materials())
             fy_force = None if job.nuance_modele else job.fy_Pa
 
@@ -2833,7 +3882,8 @@ def _optimiser_global(job: JobGlobal) -> None:
             libelles_els = _libelles_els(m, refs.get("ELS"), temoin, POSITIONS)
 
             ctx = _CtxGlobal(job, m, refs, nuance, choisies, perimetre,
-                             criteres_service, nb_perm, libelles_elu, libelles_els)
+                             criteres_service, nb_perm, libelles_elu, libelles_els,
+                             criteres_globales)
             job.longueurs_par_famille = {f["section"]: f["longueurs"] for f in perimetre}
 
             progres("global", "état initial : ELU + ELS"
@@ -2849,11 +3899,16 @@ def _optimiser_global(job: JobGlobal) -> None:
                 job.meta = {
                     "algo": job.algo, "libelle_algo": algo["libelle"],
                     "profondeur": job.profondeur, "coefficient": job.coefficient,
+                    # reglages genetiques REELLEMENT utilises (bornes comprises)
+                    # — la carte de statistiques les affiche a la place de la
+                    # profondeur quand c'est cet algorithme qui a tourne
+                    "genetique": job.genetique,
                     "coefficient_els": job.coefficient_els,
                     "coefficient_stabilite": job.coefficient_stabilite,
                     "elu": refs["ELU"], "els_combinaison": refs.get("ELS"),
                     "criteres_els": criteres_service, "nb_perm": nb_perm,
                     "avec_stabilite": job.avec_stabilite,
+                    "avec_stab_globale": job.avec_stab_globale,
                     "stabilite_approfondie": job.stabilite_approfondie,
                     "elu_perimetre_complet": job.elu_perimetre_complet,
                     "nb_familles": len(choisies),
@@ -2862,6 +3917,10 @@ def _optimiser_global(job: JobGlobal) -> None:
                     "poids_initial_kg": round(poids_initial, 1),
                     "initial": initial,
                     "nuance": nuance,
+                    "criteres_stab_globale": [
+                        {"nom": c["nom"], "actif": c["actif"], "probleme": c.get("probleme"),
+                         "longueur_totale_m": c.get("longueur_totale_m")}
+                        for c in criteres_globales],
                 }
 
             algo["fonction"](ctx)
@@ -2935,7 +3994,10 @@ def global_demarrer(params: dict) -> dict:
                     # coche par defaut cote page : absente de la requete, on
                     # retient le perimetre COMPLET (le cas sur), pas l'inverse
                     params.get("elu_perimetre_complet", True) is not False,
-                    coefficient_els, coefficient_stabilite)
+                    coefficient_els, coefficient_stabilite,
+                    params.get("reglages_stab_globale") or {},
+                    params.get("avec_stab_globale", True) is not False,
+                    params.get("genetique") or {})
     jid = uuid.uuid4().hex
     with GLOBAL_JOBS_LOCK:
         for k in [k for k, j in GLOBAL_JOBS.items() if j.etat != "en_cours"]:
@@ -3086,6 +4148,9 @@ class Handler(BaseHTTPRequestHandler):
                          "description": a["description"]}
                         for k, a in ALGOS_GLOBAUX.items()],
                     "profondeur_defaut": SEUIL_KO_CONSECUTIFS,
+                    # reglages de l'algorithme genetique : la page pre-remplit
+                    # son encadre avec, comme pour `profondeur_defaut`
+                    "genetique_defauts": GENETIQUE_DEFAUTS,
                 })
             elif url.path == "/api/wiki":
                 self._json({"pages": liste_wiki()})
@@ -3149,10 +4214,15 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(global_arreter(params.get("job") or ""))
             elif url.path == "/api/global/charger":
                 self._json(charger_global(json.loads(corps or b"{}")))
+            elif url.path == "/api/stabilite-globale":
+                self._json(GSA.executer(stabilite_globale_verifier,
+                                        json.loads(corps or b"{}")))
             elif url.path == "/api/excel-barre":
                 self._json(ouvrir_excel_barre(json.loads(corps or b"{}")))
             elif url.path == "/api/excel-candidat":
                 self._json(ouvrir_excel_candidat(json.loads(corps or b"{}")))
+            elif url.path == "/api/excel-stab-globale":
+                self._json(ouvrir_excel_stab_globale(json.loads(corps or b"{}")))
             else:
                 self.send_error(404)
         except Exception as e:                                  # noqa: BLE001

@@ -18,7 +18,9 @@ Trois familles de methodes :
     facon GSA : "A1" (cas d'analyse) ou "C1" (combinaison) ;
   - ecriture (les seules qui modifient la copie de travail) : section_dediee
     (isole une propriete de section pour une cible), set_section_profile
-    (change le profil d'une section) et save_to (SaveAs explicite) ;
+    (change le profil d'une section), fixer_tous_les_noeuds (bloque tous les
+    ddl pour extraire le chargement nodal equivalent f_h d'un cas/combinaison,
+    cf. son docstring) et save_to (SaveAs explicite) ;
   - rendu 3D (aucune analyse requise) : rendu_geometrie, geometrie extrudee
     des sections (triangles + lignes, couleurs) via Model.Draw, pour la vue
     "sections" du panneau 3D de l'app.
@@ -735,6 +737,44 @@ class GsaModel:
             "Zpy_m3": p.Zpy,
             "Zpz_m3": p.Zpz,
         }
+
+    def fixer_tous_les_noeuds(self) -> None:
+        """Bloque les 6 ddl de TOUS les noeuds de la copie de travail.
+
+        Sert UNIQUEMENT a extraire le CHARGEMENT NODAL EQUIVALENT f_h d'un cas
+        ou d'une combinaison (le vecteur f_h de Fakhimi et al. 2022, cf. la
+        conversation sur la redondance convexe des cas de charge) : une fois
+        appelee puis le modele reanalyse (`analyse()`), `node_reactions(case)`
+        (ou une lecture par permutation, cf. `permutations.
+        reactions_noeuds_par_permutation`) donne EXACTEMENT f_h, une ligne
+        (Fx,Fy,Fz,Mxx,Myy,Mzz) par noeud.
+
+        Principe (assemblage EF standard) : le chargement nodal EQUIVALENT
+        d'un element (charge repartie, poids propre...) — les « fixed-end
+        forces » — ne depend QUE de l'element et de sa charge, jamais des
+        conditions d'appui ailleurs dans la structure. En bloquant TOUS les
+        ddl, chaque element devient un element encastre-encastre isole : sa
+        reaction a chaque extremite EST cette charge equivalente, et
+        l'assemblage (sommation aux noeuds partages) donne directement f_h —
+        sans avoir a re-implementer les formules de charge repartie a la main.
+
+        Verifie sur `Pratt_30_bar_truss.gwb` (05/09/2026) : la somme des
+        reactions en Fz apres cet appel est identique (a l'arrondi pres) a
+        celle du modele reel (appuis reels seulement), et le detail par noeud
+        retrouve EXACTEMENT le chargement classique du benchmark (charges
+        uniquement sur la membrure inferieure, rien sur la superieure).
+
+        IRREVERSIBLE sur cette instance (mute la copie de travail, jamais le
+        fichier maitre) : n'appeler que sur un `GsaModel` dedie a cette
+        extraction, jamais un dont la reponse structurelle REELLE sert encore
+        ailleurs — rouvrir une nouvelle instance pour continuer a travailler
+        sur le modele normal. La re-analyse reste a la charge de l'appelant."""
+        nodes = self.model.Nodes()
+        for nid in nodes.Keys:
+            n = nodes[nid]
+            r = n.Restraint
+            r.X = r.Y = r.Z = r.XX = r.YY = r.ZZ = True
+            self.model.SetNode(nid, n)
 
     def save_to(self, destination: str | Path) -> Path:
         """Enregistre la copie de travail vers `destination` (`SaveAs`).

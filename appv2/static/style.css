@@ -668,6 +668,11 @@ footer {
 #table-familles-global td:nth-child(3) { font-weight: 700; }
 #table-familles-global input[type="number"] { width: 68px; text-align: center;
   padding: 4px 6px; font-size: .82rem; }
+
+/* ---- optimisation (un groupe) : Lfy/Lfz/Ldev par autre famille, visibles
+   seulement si sa case stabilité est cochée (cf. redessinerFamillesAutresOptim) ---- */
+#table-optim-autres-familles input[type="number"] { width: 60px; text-align: center;
+  padding: 4px 6px; font-size: .82rem; }
 /* famille décochée : lisible, mais clairement hors de l'optimisation */
 #table-familles-global tr.famille-exclue { opacity: .5; }
 /* colonnes d'instabilité masquées quand la case « prise en compte » l'est */
@@ -798,20 +803,31 @@ footer {
 /* stabilité volontairement non vérifiée (case décochée) : pas un manque */
 #table-optim td.cel-sans { color: var(--texte-2); font-style: italic; }
 
-/* ---- graphique de l'opt. globale (SVG écrit à la main, cf. app.js) ---- */
-#graphe-global svg { width: 100%; height: auto; display: block; }
-#graphe-global .axe { stroke: var(--filet); stroke-width: 1; }
-#graphe-global .grille { stroke: var(--bord); stroke-width: 1; stroke-dasharray: 2 4; }
-#graphe-global .ligne-depart {
+/* ---- graphiques de progression, communs aux DEUX onglets d'optimisation
+       (SVG écrit à la main, zoom compris, cf. app.js::rendreGraphe) ---- */
+#graphe-global svg, #graphe-optim svg {
+  width: 100%; height: auto; display: block;
+  cursor: grab;                  /* le nuage se déplace à la souris */
+  touch-action: none;
+}
+#graphe-global svg:active, #graphe-optim svg:active { cursor: grabbing; }
+#graphe-global .axe, #graphe-optim .axe { stroke: var(--filet); stroke-width: 1; }
+#graphe-global .grille, #graphe-optim .grille {
+  stroke: var(--bord); stroke-width: 1; stroke-dasharray: 2 4;
+}
+#graphe-global .ligne-depart, #graphe-optim .ligne-depart {
   stroke: var(--acier-clair); stroke-width: 1; stroke-dasharray: 5 3;
 }
-#graphe-global .etiquette {
+#graphe-global .etiquette, #graphe-optim .etiquette {
   fill: var(--texte-2); font-size: 10px;
   font-family: Consolas, "Cascadia Mono", monospace;
+  user-select: none;
 }
-#graphe-global .pt-ok { fill: var(--ok); }
-#graphe-global .pt-ko { fill: var(--ko); opacity: .5; }
-#graphe-global .ligne-best { fill: none; stroke: var(--texte); stroke-width: 1.5; }
+#graphe-global .pt-ok, #graphe-optim .pt-ok { fill: var(--ok); }
+#graphe-global .pt-ko, #graphe-optim .pt-ko { fill: var(--ko); opacity: .5; }
+#graphe-global .ligne-best, #graphe-optim .ligne-best {
+  fill: none; stroke: var(--texte); stroke-width: 1.5;
+}
 .graphe-progression figcaption { font-size: .78rem; }
 .pt-legende { font-size: .9rem; vertical-align: -1px; }
 .pt-legende.ok { color: var(--ok); }
