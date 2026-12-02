@@ -1,0 +1,23 @@
+Serie : catalogue_complet (68 sections, 4624 configurations, 0.08 s/analyse GSA)
+Admissibles : 1087 / 4624
+Composantes connexes (voisinage un cran) : 1, tailles [1087]
+Minima locaux (boite +-1 cran sur les 2 familles) : 11
+    822.8 kg  F1=IPEA550  F2=IPEA330  composante 0  ELU 0.55  stab 0.99/0.59  ELS 10.4/1.1 mm  M_B 91 kNm
+    840.4 kg  F1=IPE500   F2=IPEA400  composante 0  ELU 0.53  stab 0.97/0.56  ELS 10.9/0.8 mm  M_B 141 kNm
+    861.4 kg  F1=IPE550   F2=IPEAA100 composante 0  ELU 0.36  stab 1.00/0.32  ELS 11.8/1.7 mm  M_B 2 kNm
+    865.8 kg  F1=IPEO500  F2=IPEAA80  composante 0  ELU 0.39  stab 0.99/0.31  ELS 13.7/2.0 mm  M_B 1 kNm
+    873.8 kg  F1=IPEA600  F2=IPEAA80  composante 0  ELU 0.32  stab 0.89/0.21  ELS 9.7/1.4 mm  M_B 1 kNm
+    900.4 kg  F1=IPE550   F2=IPEA240  composante 0  ELU 0.51  stab 0.93/0.55  ELS 10.8/1.4 mm  M_B 37 kNm
+    908.4 kg  F1=IPEV450  F2=IPEA240  composante 0  ELU 0.69  stab 0.95/0.75  ELS 15.0/1.8 mm  M_B 51 kNm
+    909.4 kg  F1=IPE550   F2=IPEA270  composante 0  ELU 0.53  stab 0.91/0.56  ELS 10.4/1.2 mm  M_B 51 kNm
+    917.4 kg  F1=IPEV450  F2=IPEA270  composante 0  ELU 0.70  stab 0.91/0.75  ELS 14.2/1.6 mm  M_B 68 kNm
+    939.6 kg  F1=IPE500   F2=IPEV450  composante 0  ELU 0.35  stab 0.96/0.35  ELS 9.3/0.5 mm  M_B 182 kNm
+   1070.0 kg  F1=IPEV450  F2=IPEV450  composante 0  ELU 0.34  stab 0.75/0.36  ELS 9.6/0.5 mm  M_B 184 kNm
+Critere gouvernant : deversement / stabilite 3534, ELS (fleche L/200) 3, admissible 1087
+
+Depart IPE550 / IPE550 (1060.0 kg, admissible)
+  espace explore par l'appli (vers le bas) : 97 admissibles, 1 composante(s) connexe(s)
+  sous-niveau {admissible, masse <= 1060 kg} : 1 composante(s)
+  escalier F1 puis F2 (profondeur 10)        -> IPE500 / IPEA400  840.4 kg
+  escalier F2 puis F1 (profondeur 10)        -> IPE550 / IPEAA100  861.4 kg
+  descente un cran (2 familles a la fois)    -> IPE500 / IPEA400  840.4 kg

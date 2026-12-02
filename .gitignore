@@ -1,74 +1,111 @@
-# Environnement Python
-venv/
+# ============================================================================
+#  LISTE BLANCHE — tout est ignoré par défaut, seul ce qui est listé ici part
+#  sur GitHub. Un nouveau fichier ou dossier reste donc LOCAL tant qu'on ne
+#  l'ajoute pas explicitement ci-dessous.
+#
+#  Rien n'est supprimé du disque : app_old/, tests/, études non retenues,
+#  présentations, bibliographie, rapport, résultats bruts… restent en local.
+# ============================================================================
+
+/*
+
+# --- Racine --------------------------------------------------------------
+!/.gitignore
+!/README.md
+!/requirements.txt
+!/FORMULATION_OPTIMISATION.md
+
+# --- L'application -------------------------------------------------------
+!/appv2/
+!/Wiki/
+!/config/
+
+# --- Modules partagés ----------------------------------------------------
+!/commun/
+# ancien moteur d'optimisation, remplacé par appv2 (plus importé nulle part)
+/commun/algo_opti/
+# commun/opti : seule la fonction coût est utilisée (appv2 + études)
+/commun/opti/*
+!/commun/opti/__init__.py
+!/commun/opti/cout.py
+/commun/excel_bridge/scripts/
+/commun/excel_bridge/results/
+
+# --- Catalogues de sections ----------------------------------------------
+!/catalogues/
+/catalogues/scripts/
+
+# --- Modèles GSA ---------------------------------------------------------
+!/GSA_model/
+!/Modeles FINAL/
+
+# --- Visuels du README (captures de l'outil, GIF des algorithmes) --------
+!/presentation_visuels/
+
+# --- Rapport (marqué « non confidentiel ») : décommenter une fois finalisé
+# !/Rapport/
+# /Rapport/*
+# !/Rapport/rapport.pdf
+
+# --- Études : code + README + synthèses/figures, sans les journaux bruts --
+
+!/Etude benchmarks litterature/
+/Etude benchmarks litterature/construire_ppt.py
+/Etude benchmarks litterature/resultats/*
+!/Etude benchmarks litterature/resultats/figures/
+/Etude benchmarks litterature/resultats/figures/articles/
+/Etude benchmarks litterature/resultats/figures/_v6_*
+
+!/Etude FINAL 10 etages/
+/Etude FINAL 10 etages/resultats/*
+!/Etude FINAL 10 etages/resultats/synthese.csv
+!/Etude FINAL 10 etages/resultats/depart_uniforme.json
+
+!/Etude FINAL 24 etages/
+/Etude FINAL 24 etages/resultats/*
+!/Etude FINAL 24 etages/resultats/synthese_*.csv
+!/Etude FINAL 24 etages/resultats/courbes_algos.json
+!/Etude FINAL 24 etages/resultats/reglages.json
+!/Etude FINAL 24 etages/resultats/depart_uniforme_*.json
+
+!/Etude FINAL treillis/
+/Etude FINAL treillis/resultats/*
+!/Etude FINAL treillis/resultats/synthese.csv
+
+!/Etude FINAL surrogate/
+/Etude FINAL surrogate/resultats/*
+!/Etude FINAL surrogate/resultats/synthese_*.csv
+!/Etude FINAL surrogate/resultats/reglages.json
+
+!/Etude FINAL substitution/
+/Etude FINAL substitution/resultats/
+
+!/Etude Pratt surrogate/
+/Etude Pratt surrogate/resultats/*
+!/Etude Pratt surrogate/resultats/synthese.csv
+!/Etude Pratt surrogate/resultats/rapide_synthese.csv
+!/Etude Pratt surrogate/resultats/figures/
+!/Etude Pratt surrogate/resultats/rapide_figures/
+
+!/Etude Vierendeel surrogate/
+/Etude Vierendeel surrogate/resultats/*
+!/Etude Vierendeel surrogate/resultats/synthese.csv
+!/Etude Vierendeel surrogate/resultats/cinq_cas.json
+
+!/Etude poutre 10 sections/
+/Etude poutre 10 sections/resultats_*/cache_evaluations.csv
+/Etude poutre 10 sections/resultats_*/animations/
+/Etude poutre 10 sections/resultats_*/projections/
+
+!/Etude poutre 3 appuis/
+/Etude poutre 3 appuis/resultats/cache_*.csv
+
+!/Etude tipi 3 barres/
+
+# --- Exclusions valables partout (en dernier : elles l'emportent) --------
 __pycache__/
 *.pyc
-
-# Sorties générées / régénérables
-result/
-optimisations/
-commun/gsa_bridge/runtime/
-commun/excel_bridge/runtime/
-commun/excel_bridge/results/
+*.bat
+*.log
 *.lok
-
-# Config locale (non partagée)
-.claude/settings.local.json
-
-# Éditeur
-.vscode/
-
-# --- Ce qui suit n'est pas necessaire au fonctionnement de l'app (appv2/) : ---
-# tests, etudes, comparaisons, scripts d'analyse ponctuels, redaction de these.
-# Rien n'est supprime : tout reste en local pour la suite de la these, seul
-# le push vers GitHub est evite (cf. appv2/README.md pour ce qui EST
-# necessaire a l'app).
-
-# ancienne version de l'app, remplacee par appv2/
-app_old/
-app/
-
-# etudes de sensibilite / comparaisons de modeles (pas l'app elle-meme)
-comparaison_modele/
-etude_formulation/
-visualisation/
-
-# suite de tests + resultats generes
-tests/
-
-# scripts d'analyse ponctuels (racine et sous-dossiers)
-/ajouter_moyennes_tableau.py
-/analyse_c1_c2_gsa.py
-/design.py
-/scripts/
-catalogues/scripts/
-commun/excel_bridge/scripts/
-
-# ancien moteur d'optimisation (algo_opti), remplace dans appv2 par sa
-# propre boucle sur les groupes de barres — ne reste utilise que par
-# app_old/ et comparaison_modele/, deja exclus ci-dessus
-commun/algo_opti/
-
-# redaction de these / journal de build — pas du code, pas necessaire a l'app
-/REVUE_LITTERATURE.md
-/FORMULATION_OPTIMISATION.md
-/suivi_build/
-
-# modeles GSA
-GSA_model/10_story_frame_opti_litterature.gwb
-GSA_model/2_bay_3_story_frame.gwb
-GSA_model/10_story_frame_test.gwb
-GSA_model/10_story_frame_v2_opti.gwb
-GSA_model/10_story_frame_v2.gwb
-GSA_model/24_story_frame.gwb
-GSA_model/240320_gymnase_v27_CG_opti.gwb
-GSA_model/Canopée - V2 - Raideurs statiques.gwb
-GSA_model/passerelle_geo2 - Nouvelle géométrie V2.gwb
-GSA_model/Poutre_ENCASTR_MULTILOAD.gwb
-GSA_model/Poutre_ENCASTR_opti.gwb
-GSA_model/Poutre_ISO_opti.gwb
-GSA_model/Pratt_1_ELS_test.gwb
-GSA_model/Pratt_30_bar_truss.gwb
-
-
-#optimisation non finie
-opti/
+runtime/

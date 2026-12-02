@@ -1,0 +1,108 @@
+{
+ "tailles": [
+  256,
+  512,
+  1024,
+  2048
+ ],
+ "replicats": 3,
+ "methodes": [
+  "aleatoire",
+  "lhs",
+  "lhs_cd",
+  "sobol",
+  "halton",
+  "local",
+  "journaux"
+ ],
+ "n_test_uniforme": 2000,
+ "n_test_journaux": 2000,
+ "bornes_taux": [
+  0.001,
+  20.0
+ ],
+ "demi_largeur_locale": 0.1,
+ "architectures": {
+  "3x128": [
+   128,
+   128,
+   128
+  ],
+  "4x128": [
+   128,
+   128,
+   128,
+   128
+  ],
+  "5x128": [
+   128,
+   128,
+   128,
+   128,
+   128
+  ],
+  "4x335": [
+   335,
+   335,
+   335,
+   335
+  ],
+  "5x71": [
+   71,
+   71,
+   71,
+   71,
+   71
+  ]
+ },
+ "profils_dropout": {
+  "mai2021": 0.2,
+  "sans_dropout": 0.0
+ },
+ "entrainement": {
+  "lr": 0.001,
+  "betas": [
+   0.9,
+   0.999
+  ],
+  "eps": 1e-08,
+  "lot": 32,
+  "epoques": 1000,
+  "part_validation": 0.1,
+  "plage_normalisation": [
+   0.1,
+   0.9
+  ],
+  "pas_courbe": 20
+ },
+ "genetique_reseau": {
+  "population": 200,
+  "generations": 200,
+  "stagnation": 30,
+  "croisement": 0.9,
+  "tournoi": 3,
+  "elites": 2,
+  "part_fluage": 0.7
+ },
+ "tailles_optim": [
+  256,
+  1024
+ ],
+ "architectures_optim": [
+  "3x128",
+  "4x128",
+  "5x128"
+ ],
+ "architectures_precision": [
+  "3x128",
+  "4x128",
+  "5x128"
+ ],
+ "profils_grille_reduite": [
+  "sans_dropout"
+ ],
+ "tours": 5,
+ "verifications_par_tour": 20,
+ "epoques_reprise": 200,
+ "lr_reprise": 0.0003
+}

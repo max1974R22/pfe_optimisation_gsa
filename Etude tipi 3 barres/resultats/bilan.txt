@@ -1,0 +1,31 @@
+Tipi 3 barres rotule, P = 400 kN vertical au sommet, S235, serie IPE80-IPE500 (classes 4 exclues)
+Montant : absent + 16 sections ; diagonales : 16 sections ; 272 configurations (0.10 s/analyse GSA)
+Admissibles : 253 / 272
+Composantes connexes du plan entier (voisinage un cran) : 1
+Minima locaux de la MASSE sur l'admissible (boite +-1 cran) : 2
+    32.8 kg  IPE160 / IPE80    N montant  -315.6 kN  N diag   -59.7 kN  flamb. montant 0.79  diag 0.91
+    44.7 kg  absent / IPE160   N montant     0.0 kN  N diag  -282.8 kN  flamb. montant   -    diag 0.84
+Minima locaux du COUT sur toute la grille (boite +-1 cran) : 2
+  cout   32.8  IPE160 / IPE80    admissible
+  cout   44.7  absent / IPE160   admissible
+Sous-niveaux {admissible, masse <= c} en plusieurs morceaux :
+  c =   35.8 kg : 2 morceaux
+  c =   61.3 kg : 3 morceaux
+Colonnes (diagonales fixees), montant absent -> IPE500 (# admissible, . refuse) :
+  diag IPE80   .....############
+  diag IPE100  ....#############
+  diag IPE120  ...##############
+  diag IPE140  ...##############
+  diag IPE160  #..##############
+  diag IPE180  #.###############
+  diag IPE200  #.###############
+  diag IPE220  #################
+  diag IPE240  #################
+  diag IPE270  #################
+  diag IPE300  #################
+  diag IPE330  #################
+  diag IPE360  #################
+  diag IPE400  #################
+  diag IPE450  #################
+  diag IPE500  #################
+Critere gouvernant : admissible 253, flambement du montant 13, flambement des diagonales 6

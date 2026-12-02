@@ -31,6 +31,7 @@ Contrainte Oasys : GsaAPI n'est pas thread-safe — un seul thread par modele.
 """
 from __future__ import annotations
 
+import os
 import shutil
 import time
 import uuid
@@ -71,7 +72,10 @@ class GsaModel:
         self.source_path = Path(source_path)
         if not self.source_path.exists():
             raise FileNotFoundError(self.source_path)
-        work_dir = Path(work_dir) if work_dir else Path(__file__).resolve().parent / "runtime"
+        # GSA_WORK_DIR : copies de travail hors OneDrive pour les campagnes
+        # (12 processus ecrivant en continu dans un dossier synchronise)
+        defaut = os.environ.get("GSA_WORK_DIR") or Path(__file__).resolve().parent / "runtime"
+        work_dir = Path(work_dir) if work_dir else Path(defaut)
         work_dir.mkdir(parents=True, exist_ok=True)
         # nom UNIQUE par instance (jamais un nom fixe partage type "working.gwb") :
         # deux GsaModel ne peuvent jamais se marcher dessus (copie/lecture d'un

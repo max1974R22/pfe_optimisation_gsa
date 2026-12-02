@@ -1,153 +1,122 @@
-# PFE V0 — Automatisation GSA / Excel (vérification de poutres acier)
+# Optimisation sur catalogue de structures en acier — Oasys GSA × Eurocode 3
 
-Croiser le modèle Oasys GSA et le classeur Excel de prédimensionnement pour
-automatiser la vérification de poutres acier (EC3). Le pont GSA travaille
-**in-process** (API .NET `GsaAPI.dll` via pythonnet) et **toujours sur une
-copie** : les fichiers `.gwb` maîtres ne sont jamais modifiés.
+> **English summary.** Final-year engineering project (École des Ponts ParisTech,
+> July–December 2026, at Elioth by Egis). A Python tool drives the structural
+> analysis software **Oasys GSA** through its .NET API, checks every steel
+> member against **Eurocode 3** (cross-section resistance, buckling and
+> lateral-torsional buckling, serviceability), and **reduces the steel mass**
+> by picking lighter catalogue sections. Each candidate design goes through a real
+> GSA re-analysis. It includes a web interface, three optimisation algorithms
+> (greedy descent, genetic algorithm, neural-network surrogate) and
+> benchmark studies against published results.
 
-## Arborescence 
+Projet de fin d'études — **Maxence Morillot**, École nationale des ponts et
+chaussées, réalisé chez **Elioth by Egis** (juillet – décembre 2026).
 
-| Dossier | Rôle |
+![Descente famille par famille sur une poutre à 10 sections](presentation_visuels/descente.gif)
+
+## Le problème
+
+Une charpente métallique déjà dimensionnée par un bureau d'études est presque
+toujours **plus lourde que nécessaire** : on choisit une section par groupe de
+barres, souvent la même partout, et on la garde tant qu'elle passe. Trouver
+une combinaison de sections plus légère qui **vérifie encore tout l'Eurocode 3**
+est un problème combinatoire. Par exemple, il y a 56¹⁰ combinaisons pour un
+treillis à 10 familles, et chaque évaluation demande une analyse aux éléments
+finis.
+
+Ce dépôt contient l'outil qui automatise cette boucle, ainsi que les études
+qui comparent les algorithmes sur des cas de la littérature.
+
+## Ce que fait l'outil
+
+1. **Pilote GSA directement** (API .NET `GsaAPI.dll` via `pythonnet`), toujours
+   sur une copie du modèle : il lit la géométrie, les sections, les
+   combinaisons et les efforts, change une section et relance l'analyse.
+2. **Vérifie l'Eurocode 3** barre par barre, sur **chaque permutation** de
+   l'enveloppe de combinaisons et à 5 positions le long de la barre. Le
+   repli max/min de l'enveloppe n'est **pas une borne** : sur une barre d'un
+   projet réel, il sous-estime la contrainte de 26 %.
+   - résistance de section §6.2 : combiné, cisaillement, torsion, von Mises ;
+   - classe de section §5.5, calculée ;
+   - stabilité §6.3 : flambement, déversement (C1/C2 calculés depuis le
+     diagramme de moment réel), interaction [6.61]/[6.62] ;
+   - stabilité globale de chaînes d'éléments nommées dans le modèle ;
+   - ELS déclarés par des nœuds nommés (`ELS_glob_X`, `ELS_3pts_X`) : drift,
+     flèche relative à la corde.
+3. **Optimise** : une famille seule, ou plusieurs familles avec trois
+   algorithmes. Le critère est une fonction coût pénalisée
+   `Φ = M (1 + a·K)^b (1 + a_ELS·K_ELS)^b_ELS`, qui vaut exactement la
+   masse quand tout est vérifié.
+
+Le moteur de stabilité EC3 est écrit **en Python pur**. Il a été validé
+contre le classeur Excel de prédimensionnement : **écart de 0,0000 % sur
+63 barres et 3 modèles**, pour un calcul environ **20 000 fois plus rapide**
+(30 µs par barre au lieu de 0,6 s).
+
+![Interface — onglet Optimisation](presentation_visuels/captures_outil/E_optimisation.png)
+
+## Algorithmes
+
+| Algorithme | Principe |
 |---|---|
-| `GSA_model/` | Modèles GSA maîtres (`.gwb`). |
-| `appv2/` | **L'interface web du projet** (`venv\Scripts\python.exe appv2\server.py` → http://localhost:8767), par GROUPES de barres. Page en deux colonnes : **entrées à gauche** (5 onglets — Résumé, Critères ELU/ELS/instabilité, Performances, Optimisation, Opt. globale), **sorties à droite** (2 onglets — Vue 3D, Détail optimisation), chargement du modèle dans le bandeau. Sa propre doc : `appv2/README.md`. Son registre d'algorithmes (`ALGOS_GLOBAUX`) est distinct de `commun/algo_opti` ci-dessous : il travaille sur la maille « propriété de section », pas sur `config/familles.json`. |
-| `app_old/` | **Première interface web, archivée** (`venv\Scripts\python.exe app_old\server.py` → http://localhost:8765). Onglets : Modèle, Performances, **Performances v2** (combinaison dimensionnante, voir plus bas), Optimisation. Conservée pour l'onglet Performances v2 et ses cartes barres × permutations, qu'`appv2/` n'a pas repris. |
-| `commun/` | **Tout ce qui est partagé** entre l'app, les scripts et les tests — voir ci-dessous. |
-| `commun/gsa_bridge/` | Pont GSA : `GsaModel` (lecture des tables + résultats, swap de section) + `permutations.py` (permutations d'une enveloppe **non réduites**, et leur étiquetage `C10p03`). |
-| `commun/excel_bridge/` | Pont Excel (classeur Predim, xlwings/COM) : `predim.py` (classeur visible, vérification manuelle), `stabilite.py` (stabilité EC3 §6.3 en flux, `SessionStabilite` — **c'est ce qu'utilise appv2**). |
-| `commun/stabilite_ec3/` | **La même stabilité EC3 §6.3, en Python pur** — flambement, déversement, [6.61]/[6.62], plus le calcul analytique de C1/C2 (§3.5 de l'Annexe MCR) que le classeur n'a pas. Écart nul avec le classeur à coefficients égaux, ~2·10⁴ fois plus rapide. Pas encore branchée dans l'app : voir `commun/stabilite_ec3/README.md`. |
-| `commun/algo_opti/` | **Algorithmes d'optimisation de la structure globale** (une section par famille de barres). Un module par algorithme (`LIBELLE`, `DESCRIPTION`, `optimiser(modele, cfg)`), enregistré dans `ALGOS` (`__init__.py`) et proposé automatiquement dans le menu déroulant de la page. Premier algo : `brut_force.py` (force brute + passes, ex-`optimiser_global`). |
-| `commun/ec3.py`, `commun/dimensionnant.py`, `commun/dimensionner.py` | Modules de calcul de l'onglet Performances (v1 et v2) — voir le tableau « Scripts » ci-dessous. |
-| `catalogues/` | Catalogues de sections extraits de la base GSA (`sectlib.db3`) + extracteur. |
-| `config/` | Critères modifiables (`dimensionnement.json` : 90 % fy, L/300…). |
-| `scripts/` | Scripts CLI **autonomes** restants (voir ci-dessous) — les modules partagés en sont partis pour `commun/`. |
-| `tests/` | `tests/scripts/` : scripts de vérification et de benchmark (chrono GSA, calcul manuel), **étude des 668 permutations de l'ENVELOPPE ELU** de la Canopée, et **comparaison stabilité Excel / Python** (`comparaison_stabilite_excel_python.py`). `tests/resultats/` : leurs sorties. Voir `tests/README.md`. |
-| `comparaison_modele/` | Étude de sensibilité de l'algorithme escalade (treillis Pratt). Voir `comparaison_modele/README.md`. |
-| `result/` | Toutes les sorties : `export/<modèle>/`, `sections/`, `calcul_manuel/`, `dimensionnement/`. |
-| `optimisations/` | Journaux (`.txt`) des runs d'optimisation (horodatés par modèle et algorithme). |
-| `reference/` | Documents de référence (Eurocode, classeur Excel, identité graphique…). |
-| `suivi_build/` | Journal des sessions de build (à lire pour l'historique). |
+| **Descente « le plus sollicité »** | à chaque pas, réduit d'un cran la famille la plus proche de son seuil, puis réanalyse ; rapide mais gloutonne |
+| **Descente de gradient discrète** | chaque famille essaie 1..p crans ; on suit la plus forte baisse de Φ par cran |
+| **Algorithme génétique** | une section par famille et par individu ; tournoi, croisement uniforme, mutation ±1 cran ou tirage, élitisme |
+| **Modèle de substitution** | réseau de neurones (PyTorch) appris sur des analyses GSA (LHS, Sobol, plan local), optimisé à la place de GSA puis vérifié dans GSA et enrichi |
 
-## Scripts (`venv\Scripts\python.exe scripts\<script>.py`)
+![Algorithme génétique sur la même poutre](presentation_visuels/genetique.gif)
 
-| Script | Ce qu'il fait |
+## Résultats marquants
+
+| Cas | Résultat |
 |---|---|
-| `export_model.py` | Exporte un modèle `.gwb` en CSV (tables + résultats) → `result/export/<modèle>/`. Menu interactif sans argument. |
-| `etude_sections.py` | Recalcule la Poutre ISO avec N sections IPE → `result/sections/<SECTION>/` + `_Comparatif.csv`. |
-| `comparer_sections.py` | Post-traitement : tableau large 1 ligne/section (max et position par cas) → `result/sections/_Comparaison.csv`. |
-| `calcul_manuel.py` | Mêmes grandeurs par les formules (pL²/8, pL/2, 5pL⁴/384EI) + écart vs GSA → `result/calcul_manuel/`. |
-| `standalone_iso_beam.py` | Démo minimale d'accès direct aux résultats via `GsaModel`. |
-| `../catalogues/scripts/extract_catalogues.py` | Regénère `catalogues_sections.xlsx` depuis `sectlib.db3` (puis `exporter_csv.py` pour les CSV lus par le code). |
+| Treillis 10 barres (benchmark publié) | génétique à **0,3 %** de la meilleure masse publiée (2 498 kg contre 2 491 kg, soit 5 490,74 lb) |
+| Portique 10 étages (Pezeshk 2000) | sous l'EC3 complet, **les designs publiés ne sont pas admissibles** (déversement des poutres à 3,1 et 4,3) ; meilleur design admissible trouvé : 35,5 t |
+| Treillis Pratt 48 m, 10 familles | réseau + génétique : **8 860 kg en 660 analyses**, contre 9 013 kg en 1 280 pour le génétique seul (−1,7 % de masse, 2 fois moins d'analyses) |
+| Portique 24 étages, 168 barres | le génétique passe à l'échelle : de 171,4 t à 125,5 t (20 familles) et 127,4 t (60 familles) en médiane. Le réseau, lui, n'améliore jamais le départ à 60 familles, car seuls 7 des 77 824 designs tirés pour l'apprentissage sont admissibles |
 
-## Modules partagés (`commun/`)
+![Comparaison des méthodes sur le treillis Pratt](Etude%20Pratt%20surrogate/resultats/figures/fig_comparaison.png)
 
-| Module | Ce qu'il porte |
+## Organisation du dépôt
+
+| Dossier | Contenu |
 |---|---|
-| `commun/dimensionner.py` | **Dimensionnement**, CLI ET module (`venv\Scripts\python.exe commun\dimensionner.py`) : parcourt la série de sections en décroissant, critère ELU sur les **contraintes calculées par GSA** — enveloppe **signée min/max de toutes les mesures** (combinées C1/C2, axiale A, flexion By/Bz, von Mises, cisaillements…), la plus grande amplitude gouverne ; restriction possible via une clé `mesures` dans `config/dimensionnement.json` —, critères ELS **nodaux** (déplacements des nœuds nommés `ELS_glob_X` / `ELS_3pts_X` dans le modèle, cf. `commun/els_noeuds.py`), suppose des combinaisons nommées `ELU`/`ELS` → tableau des taux (avec mesure gouvernante) + section retenue → `result/dimensionnement/`. Logique réutilisée par les interfaces et par les algorithmes de `commun/algo_opti/`. |
-| `commun/ec3.py` | **Module de calcul, pas un point d'entrée** : résistances de section EC3 §6.2 (7 critères), caractéristiques lues dans le profil (Av, Wt). Seule implémentation, partagée par `tests/scripts/canopee_elu_*` et l'onglet Performances v2. |
-| `commun/dimensionnant.py` | **Module de calcul, SEUL endroit où C1/C2 est recalculé depuis les efforts** (module de flexion **plastique**, partout) : `contraintes_c1_c2`/`permutation_dimensionnante` sur le tableau non réduit (permutation × position, onglet Performances v2), et `contrainte_combinee`/`amplitude_c1_c2` sur des lignes déjà réduites (`beam_forces` max/min, onglet Performances v1 et optimisation globale) — deux fonctions, deux formes d'entrée, un seul fichier. Plus les 7 taux EC3 par permutation (`taux_ec3_par_permutation`). |
-| `commun/criteres.py` | **Les 4 critères ELU d'appv2**, barre par barre et permutation par permutation : combiné (module plastique), torsion, cisaillement, von Mises (lu dans GSA). Renvoie la case dimensionnante de CHACUN, pour que la page puisse changer de critère retenu sans appel serveur. Résistance de SECTION seulement (§6.2), comme `ec3.py`. |
-| `commun/els_noeuds.py` | **Critères de service par NŒUDS NOMMÉS** : un modèle déclare ses exigences en nommant ses nœuds `ELS_glob_X` (déplacement) ou `ELS_3pts_X` (écart à la corde de trois points). Découverte des critères, évaluation par permutation, taux retenu = MAX. |
-| `commun/stabilite_ec3/` | **Stabilité EC3 §6.3 en Python pur** (paquet) : flambement, déversement, [6.61]/[6.62], C1/C2 analytiques du §3.5 de l'Annexe MCR, C<sub>m</sub> du Tableau B.3. Traduction cellule par cellule du classeur Predim, vérifiée à écart nul. Voir son README. |
-| `commun/catalogues.py` | Chargement des catalogues de sections (`catalogues/*.csv`), triés par masse croissante — source unique des sections candidates des optimisations. |
+| [`appv2/`](appv2/) | l'interface web (serveur stdlib + JS, vue 3D) — sa doc détaillée : [`appv2/README.md`](appv2/README.md) |
+| [`commun/`](commun/) | les modules de calcul partagés |
+| ├ `gsa_bridge/` | pont GSA : lecture, efforts par permutation, changement de section, réanalyse |
+| ├ `stabilite_ec3/` | stabilité EC3 §6.3 en Python pur, classe de section, C1/C2 — [README](commun/stabilite_ec3/README.md) |
+| ├ `criteres.py`, `ec3.py`, `dimensionnant.py` | résistances de section §6.2, combinaison dimensionnante |
+| ├ `els_noeuds.py`, `stabilite_globale.py` | critères de service et stabilité de chaînes nommées |
+| ├ `opti/cout.py` | fonction coût pénalisée |
+| └ `excel_bridge/` | pont vers le classeur Excel de vérification (xlwings) |
+| [`catalogues/`](catalogues/) | catalogues de sections (IPE, HE, HD, IPN, CHS, RHS, W) |
+| [`GSA_model/`](GSA_model/) | modèles GSA |
+| [`Modeles FINAL/`](Modeles%20FINAL/) | scripts qui **construisent** les modèles de référence (portiques 10 et 24 étages, Pratt, Vierendeel) et les vérifient |
+| `Etude */` | une étude par dossier, chacune avec son README : protocole, résultats, figures |
+| [`FORMULATION_OPTIMISATION.md`](FORMULATION_OPTIMISATION.md) | formulation mathématique du problème |
 
-Convention d'imports (inchangée par le déplacement dans `commun/`) : `commun/gsa_bridge`,
-`commun/excel_bridge` et `commun/algo_opti` s'importent comme des paquets
-(`from commun.gsa_bridge.bridge import GsaModel`) ; `commun/ec3.py`,
-`commun/dimensionnant.py` et `commun/dimensionner.py` s'importent par leur nom
-seul (`from ec3 import ...`) — chaque appelant ajoute la racine du projet ET
-`commun/` à `sys.path`.
+Les études publiées ici gardent leur code, leur README, leurs synthèses CSV
+et leurs figures. Les journaux bruts des campagnes (plusieurs Go) restent en
+local.
 
-## Onglet « Performances v2 » — la combinaison qui dimensionne vraiment
+## Lancer l'application
 
-Sur une combinaison **enveloppe**, `bridge._table_1d` réduit les permutations à
-deux lignes par position : le max signé de *chaque composante prise séparément*,
-et le min. Le N, le M<sub>y</sub> et le M<sub>z</sub> d'une même ligne peuvent
-donc venir de permutations différentes, et `contrainte_combinee` les additionne
-quand même.
+Prérequis : **Windows**, **Oasys GSA 10.2** installé avec sa licence (le
+moteur est chargé en processus), Python 3.12.
 
-**Cette réduction n'est pas une borne**, ni haute ni basse :
+```powershell
+python -m venv venv
+venv\Scripts\pip install -r requirements.txt
+venv\Scripts\python appv2\server.py
+```
 
-- elle **surestime** quand elle cumule des efforts qui ne coexistent dans aucune
-  combinaison ;
-- elle **sous-estime** parce que B = |M<sub>y</sub>|/W<sub>y</sub> +
-  |M<sub>z</sub>|/W<sub>z</sub> prend une valeur absolue : la ligne « max »
-  associe le N maximal au M<sub>y</sub> maximal **signé**, et rate le
-  M<sub>y</sub> de signe opposé — souvent bien plus grand — qui accompagne
-  réellement ce N.
+L'interface s'ouvre sur http://localhost:8767. Choisir un modèle de
+`GSA_model/` dans le bandeau, puis suivre les onglets : Résumé → Critères →
+Performances → Optimisation → Opt. globale.
 
-Mesuré sur 60 barres de la Canopée : réduction trop faible sur 28 barres, trop
-forte sur 14, exacte sur 18. Cas type, barre 168 (RHS 300×200×10) à mi-portée :
-la réduction voit (N = +1082 kN, M<sub>y</sub> = +3,98 kNm) et (N = −3,3 kN,
-M<sub>y</sub> = −30,73 kNm) → 125,3 MPa, alors que la permutation 275 porte
-N = +1082 kN **et** M<sub>y</sub> = −30,73 kNm ensemble → 158,5 MPa (+26,5 %).
+## Stack
 
-L'onglet garde donc les permutations séparées et retient, barre par barre, le
-couple (permutation, position) qui maximise l'amplitude de C1/C2 — un état de
-chargement qui existe vraiment. Une **seule extraction** alimente à la fois le
-tableau (une ligne par barre : combinaison dimensionnante, lieu en %, torseur
-complet, C1/C2, taux ELU) et **7 cartes** barres × permutations, une par critère
-EC3 — elles ne peuvent pas diverger. Coût : ~45 s sur la Canopée (657 barres ×
-668 permutations), en tâche de fond avec progression et arrêt.
-
-Les cartes voyagent en **PNG niveaux de gris** dont le pixel porte le taux
-quantifié (`app/png_gris.py`, zlib de la stdlib) : la page applique la teinte
-elle-même, ce qui évite ~15 Mo de JSON et permet de retrier sans recalcul.
-
-En **vue d'ensemble** (défaut) un pixel regroupe plusieurs barres — et au besoin
-plusieurs permutations — et prend le **maximum** du groupe, jamais un
-échantillonnage : une case saturée ne peut donc pas disparaître (vérifié sur la
-Canopée : 24 124 blocs contiennent une case > 1, 24 124 blocs sont noirs). Les
-7 cartes tiennent ainsi dans un écran au lieu de s'étirer sur 657 lignes ; le
-sélecteur *Détail* repasse à 1/2/4 px par case, le cadre défilant alors sur
-place. Le pic et le nombre de dépassements affichés portent toujours sur les
-données complètes, jamais sur l'image réduite.
-
-> **f<sub>y</sub>** : par défaut celui du critère ELU de la page (unique). Sur un
-> modèle à plusieurs nuances la page le signale et propose « nuance de chaque
-> section » — indispensable sur la Canopée, qui est en S355 sauf ses tirants
-> ronds en S450 (leur imposer 355 MPa surestime leurs taux de 27 %).
-
-Mêmes limites que `commun/ec3.py` : résistance de **section** uniquement (§6.2),
-sans flambement, sans déversement, sans interaction entre efforts.
-
-## Stabilité EC3 §6.3 — le classeur Excel et sa réécriture Python
-
-Le projet vérifie le flambement, le déversement et la flexion composée
-(§6.3.1, §6.3.2, [6.61]/[6.62]) de **deux** manières :
-
-| | `commun/stabilite_ec3/` | `commun/excel_bridge/stabilite.py` |
-|---|---|---|
-| Moteur | Python pur | classeur Predim piloté par COM (xlwings) |
-| Branché dans `appv2/` | **oui**, depuis le 01/09/2026 | non — reste l'**oracle** du test de comparaison, et le classeur qu'ouvre le bouton « Ouvrir dans Excel » |
-| C1 et C2 du M<sub>cr</sub> | **calculés** barre par barre, §3.5 de l'Annexe MCR | saisis à la main (abaque), les mêmes pour toutes les barres |
-| Coût | **≈ 30 µs par barre** | ≈ 0,60 s — soit ~2·10⁴ fois plus |
-| Classe de section | **calculée** (§5.5, Tableau 5.2) | calculée par le classeur |
-
-`tests/scripts/comparaison_stabilite_excel_python.py` les compare sur les mêmes
-barres, en relisant dans le classeur les caractéristiques de section qu'il a
-lui-même résolues : toute différence est donc une différence de **formule**.
-Résultat, sur 63 barres et 3 modèles (profils en I, tubes RHS/SHS, tubes CHS) :
-**à C1/C2 égaux, écart nul (0,0000 %)**. La seule divergence est celle qu'on a
-voulue — le calcul de C1/C2 —, et elle ne se voit que là où le déversement est
-actif : sur des poutres en I élancées le taux bouge de −21 % à +25 % (médiane
-−10 %), sur les treillis tubulaires du projet l'écart est exactement nul
-(χ<sub>LT</sub> vaut déjà 1).
-
-La chaîne autonome — géométrie reprise du **catalogue** (avec I<sub>w</sub> et
-courbes de flambement reconstruits) et **classe de section calculée** — donne
-le même résultat : 0,0000 % d'écart, et la classe **63/63 identique** à celle
-du classeur. C'est ce qui a permis de basculer l'app sur le module Python.
-
-La comparaison a aussi révélé deux particularités du classeur que la
-réécriture ignorait, corrigées depuis : la ligne « Creux » du Tableau B.1 pour
-k<sub>zz</sub> (tous les tubes) et χ<sub>LT</sub> = 1 pour un CHS. Analyse
-complète, points de conformité à l'Eurocode et les trois questions tranchées à
-la bascule (k et C1/C2, la classe de section, le repli catalogue) :
-**`commun/stabilite_ec3/README.md`**.
-
-## Prérequis
-
-- GSA 10.2 installé (licence utilisée par le moteur in-process).
-- `venv` Python avec `requirements.txt` (pythonnet ≥ 3.1 notamment).
-- Un seul script GSA à la fois (copie de travail partagée `commun/gsa_bridge/runtime/`).
+Python · pythonnet (.NET) · NumPy · SciPy · PyTorch · Matplotlib · Plotly ·
+xlwings · JavaScript (sans framework, vue 3D canvas) · Oasys GSA 10.2 · Eurocode 3
+(NF EN 1993-1-1)

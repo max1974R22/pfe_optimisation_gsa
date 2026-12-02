@@ -1,0 +1,38 @@
+{
+  "optimum": "IPEA200 / IPEA160 / IPEA100 / IPEAA140 / IPEAA140",
+  "origine_atteinte": false,
+  "composante_enumeree_entierement": true,
+  "taille_composante": 2,
+  "masse_min_kg": 58.199999999999996,
+  "masse_max_kg": 59.4,
+  "configuration_la_plus_lourde": "IPEA200 / IPEA160 / IPE100 / IPEAA140 / IPEAA140",
+  "chemin_origine_optimum": [],
+  "nouvelles_analyses_gsa": 0,
+  "voisinage_libre_chemin_origine_optimum": [
+    {
+      "sections": "IPE200 / IPE200 / IPE200 / IPE200 / IPE200",
+      "masse_kg": 112.0
+    },
+    {
+      "sections": "IPE200 / IPE200 / IPE200 / IPE200 / IPEAA140",
+      "masse_kg": 99.69999999999999
+    },
+    {
+      "sections": "IPE200 / IPEA160 / IPE200 / IPE200 / IPEAA140",
+      "masse_kg": 90.0
+    },
+    {
+      "sections": "IPE200 / IPEA160 / IPEA100 / IPE200 / IPEAA140",
+      "masse_kg": 74.5
+    },
+    {
+      "sections": "IPEA200 / IPEA160 / IPEA100 / IPE200 / IPEAA140",
+      "masse_kg": 70.5
+    },
+    {
+      "sections": "IPEA200 / IPEA160 / IPEA100 / IPEAA140 / IPEAA140",
+      "masse_kg": 58.199999999999996
+    }
+  ],
+  "voisinage_libre_configurations_evaluees": 1924
+}

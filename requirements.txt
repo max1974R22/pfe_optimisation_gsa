@@ -1,8 +1,15 @@
+# --- Application (appv2/) et pont GSA ---------------------------------------
+# Oasys GSA 10.2 doit être installé (API .NET GsaAPI.dll chargée par pythonnet)
+pythonnet>=3.1
+numpy>=2.0
+# pont Excel (bouton « Ouvrir dans Excel », classeur de vérification)
 xlwings>=0.31
 pywin32>=306
-pythonnet>=3.1
-# calcul matriciel des taux EC3 par permutation (app/ et tests/)
-numpy>=2.0
-# images des cartes barres x permutations (tests/canopee_elu_matrice.py
-# seulement : l'app encode ses PNG avec zlib, cf. app/png_gris.py)
+
+# --- Études (Etude */) ------------------------------------------------------
 matplotlib>=3.8
+scipy>=1.11        # échantillonnage LHS (scipy.stats.qmc)
+torch>=2.4         # réseaux de substitution (CPU suffit)
+openpyxl>=3.1      # classeurs de vérification
+plotly>=5.0        # paysages de coût interactifs
+pillow>=10.0       # assemblage des figures

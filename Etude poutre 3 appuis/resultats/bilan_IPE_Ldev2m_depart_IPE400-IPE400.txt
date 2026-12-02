@@ -1,0 +1,14 @@
+Serie : IPE_Ldev2m (18 sections, 324 configurations, 0.00 s/analyse GSA)
+Admissibles : 86 / 324
+Composantes connexes (voisinage un cran) : 1, tailles [86]
+Minima locaux (boite +-1 cran sur les 2 familles) : 2
+    542.4 kg  F1=IPE400   F2=IPE80    composante 0  ELU 0.78  stab 0.90/0.74  ELS 33.6/4.8 mm  M_B 3 kNm
+    555.0 kg  F1=IPE360   F2=IPE330   composante 0  ELU 0.92  stab 0.85/0.98  ELS 27.9/1.7 mm  M_B 173 kNm
+Critere gouvernant : ELS (fleche L/200) 105, deversement / stabilite 133, admissible 86
+
+Depart IPE400 / IPE400 (663.0 kg, admissible)
+  espace explore par l'appli (vers le bas) : 9 admissibles, 2 composante(s) connexe(s)
+  sous-niveau {admissible, masse <= 663 kg} : 2 composante(s)
+  escalier F1 puis F2 (profondeur 10)        -> IPE360 / IPE330  555.0 kg
+  escalier F2 puis F1 (profondeur 10)        -> IPE400 / IPE80  542.4 kg
+  descente un cran (2 familles a la fois)    -> IPE360 / IPE330  555.0 kg

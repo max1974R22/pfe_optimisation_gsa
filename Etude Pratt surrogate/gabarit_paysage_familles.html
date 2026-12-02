@@ -1,0 +1,439 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Projections du paysage — Pratt</title>
+<style>
+  :root { --encre:#0b0b0b; --encre2:#52514e; --trait:#e4e3df; --fond:#fcfcfb; --accent:#2a78d6; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, "Segoe UI", sans-serif; color:var(--encre); background:var(--fond); font-size:14px; }
+  header { padding:14px 20px 6px; }
+  h1 { font-size:18px; font-weight:500; margin:0 0 4px; }
+  .sous { color:var(--encre2); font-size:13px; }
+  .commandes { display:flex; flex-wrap:wrap; gap:8px 22px; padding:8px 20px; align-items:center; border-bottom:1px solid var(--trait); }
+  .groupe { display:flex; flex-wrap:wrap; align-items:center; gap:6px; min-width:0; max-width:100%; }
+  .groupe > span.titre { color:var(--encre2); font-size:12px; }
+  select, button { font:inherit; padding:3px 8px; border:1px solid var(--trait); border-radius:6px; background:#fff; color:var(--encre); }
+  button { cursor:pointer; }
+  button.actif { background:var(--accent); color:#fff; border-color:var(--accent); }
+  label { display:flex; align-items:center; gap:4px; cursor:pointer; }
+  label.inactif { color:#aaa; cursor:default; }
+  .pastille { display:inline-block; width:10px; height:10px; border-radius:2px; }
+  main { display:grid; grid-template-columns: minmax(0,1fr) 340px; }
+  #graphe { height: calc(100vh - 200px); min-height:520px; }
+  aside { border-left:1px solid var(--trait); padding:12px 16px; overflow:auto; max-height: calc(100vh - 200px); }
+  aside h2 { font-size:14px; font-weight:500; margin:14px 0 6px; }
+  aside h2:first-child { margin-top:0; }
+  table { border-collapse:collapse; width:100%; font-size:12.5px; }
+  td { padding:3px 4px; border-bottom:1px solid var(--trait); vertical-align:top; }
+  td:first-child { color:var(--encre2); }
+  td.num { text-align:right; font-variant-numeric: tabular-nums; }
+  tr.proj td { font-weight:600; }
+  .etape { display:flex; align-items:center; gap:10px; padding:6px 20px; border-bottom:1px solid var(--trait); }
+  .etape input[type=range] { flex:1; min-width:0; }
+  .ok { color:#1b7f4b; } .ko { color:#b3261e; }
+  .note { color:var(--encre2); font-size:12px; line-height:1.45; }
+  #calcul { color:var(--accent); font-size:12px; min-width:80px; }
+  @media (max-width: 900px) { main { grid-template-columns: minmax(0,1fr); } aside { border-left:none; max-height:none; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Projections du paysage de coût — étude à 10 familles</h1>
+  <div class="sous" id="sous-titre"></div>
+</header>
+
+<div class="commandes">
+  <div class="groupe"><span class="titre">Projection</span>
+    <select id="fx"></select><span class="titre">×</span><select id="fy"></select>
+  </div>
+  <div class="groupe"><span class="titre">Autres familles figées sur</span>
+    <select id="base">
+      <option value="meilleur">le meilleur design connu (8 805 kg)</option>
+      <option value="resultat">le meilleur admissible de l'exécution</option>
+      <option value="courant">le design courant de l'exécution</option>
+    </select>
+  </div>
+  <div class="groupe"><span class="titre">Exécution</span>
+    <select id="algo"></select><span class="titre">graine</span><select id="graine"></select>
+  </div>
+</div>
+<div class="commandes">
+  <div class="groupe"><span class="titre">Surfaces</span>
+    <label id="l-gsa"><input type="checkbox" id="s-gsa" checked><span class="pastille" style="background:#3b528b"></span>coût GSA</label>
+    <label><input type="checkbox" id="s-physique" checked><span class="pastille" style="background:#eb6834"></span>réseau global (A, Iy, Iz)</label>
+    <label><input type="checkbox" id="s-rangs"><span class="pastille" style="background:#e87ba4"></span>réseau global (rangs)</label>
+    <label id="l-algo"><input type="checkbox" id="s-algo"><span class="pastille" style="background:#1baf7a"></span>réseau de l'exécution</label>
+  </div>
+  <div class="groupe"><span class="titre">Vue</span>
+    <button id="b-3d" class="actif">3D</button><button id="b-dessus">de dessus</button>
+  </div>
+  <div class="groupe"><span class="titre">Échelle</span>
+    <button id="b-log" class="actif">log10</button><button id="b-lin">linéaire</button>
+    <span class="titre">plafond</span><input type="range" id="plafond" min="0" max="1000" value="1000" style="width:130px">
+    <span id="plafond-val" class="note"></span>
+  </div>
+  <span id="calcul"></span>
+</div>
+<div class="etape">
+  <button id="lecture">▶ lecture</button>
+  <select id="vitesse"><option value="400">lent</option><option value="120" selected>normal</option><option value="25">rapide</option></select>
+  <span class="note" id="etape-txt"></span>
+  <input type="range" id="etape" min="0" max="0" value="0">
+</div>
+<main>
+  <div id="graphe"></div>
+  <aside>
+    <h2>Étape courante</h2>
+    <table id="t-etape"></table>
+    <h2>Exécution</h2>
+    <table id="t-algo"></table>
+    <h2>Surface affichée</h2>
+    <table id="t-surface"></table>
+    <h2>Lecture</h2>
+    <p class="note">Axes : rang de la section dans le catalogue de la famille, trié par masse linéique (0 = IPEAA80, 55 = IPE750x220). La surface est une COUPE : les deux familles choisies varient, les 8 autres restent figées sur le design de base choisi.</p>
+    <p class="note">Avec « design courant », la coupe suit l'algorithme ; pendant la lecture animée elle n'est recalculée qu'une fois par seconde (0,5 à 0,8 s de calcul), et redevient exacte à la pause.</p>
+    <p class="note">Les surfaces des réseaux sont calculées dans la page (poids embarqués) : coût de cout.py appliqué aux taux prédits (moyenne des 5 réseaux). La surface GSA réelle n'existe que pour F1 × F2 avec la base « meilleur design connu » (3 136 analyses) : partout ailleurs, on ne voit que ce que prédisent les réseaux.</p>
+    <p class="note">Trajet : chaque design visité (10 familles) est placé à ses rangs sur les deux familles choisies, à la hauteur de son coût GSA RÉEL. Ses 8 autres familles diffèrent en général de la base : un point n'est donc pas forcément sur la surface. ● admissible, ✕ non admissible, couleur = ordre de visite. Trait rouge : meilleur admissible trouvé jusque-là. En vue de dessus : trait blanc = frontière admissible GSA (si disponible), pointillés = frontière prédite par chaque réseau coché.</p>
+  </aside>
+</main>
+
+<script>@@PLOTLY@@</script>
+<script>
+const D = @@DONNEES@@;
+const N = D.sections.length, NF = D.longueurs.length, NS = D.sorties.length;
+const COUL = {gsa: "#3b528b", physique: "#eb6834", rangs: "#e87ba4", algo: "#1baf7a"};
+const LIB_SURF = {gsa: "coût GSA", physique: "réseau global (A, Iy, Iz)", rangs: "réseau global (rangs)", algo: "réseau de l'exécution"};
+const LIB_ALGO = {aucun: "Aucune (surfaces seules)", descente: "Descente (plus sollicité)", genetique: "Génétique (appli)",
+                  genetique_long: "Génétique, budget long", surrogate_ga: "Surrogate + génétique",
+                  surrogate_gradient: "Surrogate + gradient", surrogate_ga_1x64: "Surrogate 1×64 + génétique"};
+const MEILLEUR_CONNU = D.base.masse;
+const etat = {fx: 0, fy: 1, base: "meilleur", algo: "aucun", graine: 0, etape: 0, log: true, plafondFrac: 1,
+              vue: "3d", minuterie: null};
+
+// ------------------------------------------------------------------ reseaux
+function b64(s) { const bin = atob(s), u = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return new Float32Array(u.buffer); }
+function preparer(r) { if (r.Wf) return r; r.Wf = r.W.map(b64); r.bf = r.b.map(b64);
+  r.xm = Float32Array.from(r.x_moy); r.xe = Float32Array.from(r.x_ecart);
+  r.ym = Float32Array.from(r.y_moy); r.ye = Float32Array.from(r.y_ecart); return r; }
+for (const nom in D.reseaux) preparer(D.reseaux[nom]);
+
+function entrees(designs, enc) {
+  const n = designs.length, d = enc === "rangs" ? NF : 3 * NF, X = new Float32Array(n * d);
+  for (let p = 0; p < n; p++) { const des = designs[p], o = p * d;
+    if (enc === "rangs") for (let f = 0; f < NF; f++) X[o + f] = des[f] / (N - 1);
+    else for (let f = 0; f < NF; f++) { const s = des[f];
+      X[o + 3 * f] = D.logA[s]; X[o + 3 * f + 1] = D.logIy[s]; X[o + 3 * f + 2] = D.logIz[s]; } }
+  return X;
+}
+function predire(net, designs) {                // log-taux moyens de l'ensemble, (n x NS)
+  preparer(net);
+  const n = designs.length, X = entrees(designs, net.encodage), d0 = net.dims[0];
+  for (let p = 0; p < n; p++) for (let q = 0; q < d0; q++) X[p * d0 + q] = (X[p * d0 + q] - net.xm[q]) / net.xe[q];
+  const somme = new Float32Array(n * NS), L = net.Wf.length;
+  for (let e = 0; e < net.E; e++) {
+    let h = X, a = d0;
+    for (let l = 0; l < L; l++) {
+      const b = net.dims[l + 1], W = net.Wf[l], B = net.bf[l], oW = e * a * b, oB = e * b, out = new Float32Array(n * b);
+      for (let p = 0; p < n; p++) { const hp = p * a, op = p * b;
+        for (let o = 0; o < b; o++) out[op + o] = B[oB + o];
+        for (let q = 0; q < a; q++) { const v = h[hp + q], wq = oW + q * b;
+          for (let o = 0; o < b; o++) out[op + o] += v * W[wq + o]; } }
+      if (l < L - 1) for (let t = 0; t < out.length; t++) { const x = out[t]; out[t] = x / (1 + Math.exp(-x)); }
+      h = out; a = b;
+    }
+    for (let t = 0; t < n * NS; t++) somme[t] += h[t];
+  }
+  for (let p = 0; p < n; p++) for (let s = 0; s < NS; s++) somme[p * NS + s] = somme[p * NS + s] / net.E * net.ye[s] + net.ym[s];
+  return somme;
+}
+function masse(des) { let m = 0; for (let f = 0; f < NF; f++) m += D.masse_kg_m[des[f]] * D.longueurs[f]; return m; }
+const ELS = new Set(D.idx_els);
+function coutsReseau(net, designs) {           // cout.py (parametres = 1) sur les taux predits
+  const mu = predire(net, designs), n = designs.length, cout = new Float64Array(n), ok = new Uint8Array(n);
+  for (let p = 0; p < n; p++) { let K = 0, Ke = 0, mx = -Infinity;
+    for (let s = 0; s < NS; s++) { const lg = mu[p * NS + s], t = Math.exp(lg); mx = Math.max(mx, lg);
+      if (ELS.has(s)) Ke += Math.max(0, t - 1); else K += Math.max(0, t - 1); }
+    cout[p] = masse(designs[p]) * (1 + K) * (1 + Ke); ok[p] = mx <= 0 ? 1 : 0; }
+  return {cout, ok};
+}
+
+// ------------------------------------------------------------------ etat
+function runCourant() { return etat.algo === "aucun" ? null
+  : D.runs.find(r => r.nom === etat.algo && r.graine === etat.graine) || null; }
+function designBase() {
+  const run = runCourant();
+  if (run && etat.base === "resultat") return run.designs[run.meilleur];
+  if (run && etat.base === "courant") return run.designs[run.itineraire[etat.etape][0]];
+  return D.base.design;
+}
+const k = (i, j) => i * N + j;                   // i = rang famille X, j = rang famille Y
+function designsGrille(base) {
+  const ds = [];
+  for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) { const d = base.slice(); d[etat.fx] = i; d[etat.fy] = j; ds.push(d); }
+  return ds;
+}
+function gsaDisponible(base) {
+  return base.join() === D.base.design.join() &&
+         ((etat.fx === D.gsa_plan.fx && etat.fy === D.gsa_plan.fy) || (etat.fx === D.gsa_plan.fy && etat.fy === D.gsa_plan.fx));
+}
+const cacheSurf = new Map();
+function surface(nom, base) {                    // {cout, ok} indexes par k(i, j) ; null si indisponible
+  const run = runCourant();
+  if (nom === "algo" && !(run && run.reseau)) return null;
+  if (nom === "gsa") {
+    if (!gsaDisponible(base)) return null;
+    const g = D.gsa_plan, inv = etat.fx !== g.fx, cout = [], ok = [];
+    for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) { const p = inv ? j * N + i : i * N + j; cout.push(g.cout[p]); ok.push(g.ok[p]); }
+    return {cout, ok};
+  }
+  const net = nom === "algo" ? run.reseau : D.reseaux[nom];
+  const cle = [nom, nom === "algo" ? run.etiquette : "", etat.fx, etat.fy, base.join()].join("|");
+  if (!cacheSurf.has(cle)) { cacheSurf.set(cle, coutsReseau(net, designsGrille(base)));
+    if (cacheSurf.size > 60) cacheSurf.delete(cacheSurf.keys().next().value); }
+  return cacheSurf.get(cle);
+}
+
+// ------------------------------------------------------------------ rendu
+const fmt = v => v == null ? "—" : Math.round(v).toLocaleString("fr-FR");
+const ticks = []; for (let r = 0; r < N; r += 5) ticks.push(r);
+let echelle = {cmin: 1, cmax: 10, plafond: 10};
+function tr(v) { const c = Math.min(v, echelle.plafond); return etat.log ? Math.log10(c) : c; }
+function matrice(vals) { const z = [];
+  for (let j = 0; j < N; j++) { const l = []; for (let i = 0; i < N; i++) l.push(tr(vals[k(i, j)])); z.push(l); } return z; }
+function surfacesCochees(base) {
+  const res = [];
+  for (const nom of ["gsa", "physique", "rangs", "algo"]) {
+    if (!document.getElementById("s-" + nom).checked) continue;
+    const s = surface(nom, base); if (s) res.push([nom, s]);
+  }
+  return res;
+}
+function survol(nomPrinc, s) {
+  const t = [];
+  for (let j = 0; j < N; j++) { const l = [];
+    for (let i = 0; i < N; i++) { const p = k(i, j);
+      l.push(`${D.familles[etat.fx].split(" ")[0]} ${D.sections[i]} · ${D.familles[etat.fy].split(" ")[0]} ${D.sections[j]}<br>` +
+             `${LIB_SURF[nomPrinc]} : ${fmt(s.cout[p])} kg` + (s.ok[p] ? " (admissible)" : " (non admissible)")); }
+    t.push(l); }
+  return t;
+}
+
+function tracesTrajet3d() {
+  const run = runCourant();
+  const vide = {type: "scatter3d", mode: "markers", x: [null], y: [null], z: [null], showlegend: false, hoverinfo: "skip"};
+  if (!run) return [vide, {...vide}, {...vide}];
+  const it = run.itineraire, n = etat.etape + 1, off = etat.log ? 0.03 : 0.01 * echelle.plafond;
+  const vus = new Map();
+  for (let s = 0; s < n; s++) { const di = it[s][0]; if (!vus.has(di)) vus.set(di, s); }
+  const xs = [], ys = [], zs = [], cs = [], sym = [], txt = [];
+  for (const [di, s] of vus) { const d = run.designs[di];
+    xs.push(d[etat.fx]); ys.push(d[etat.fy]); zs.push(tr(run.cout[di]) + off); cs.push(s);
+    sym.push(run.ok[di] ? "circle" : "x");
+    txt.push(`${run.phases[it[s][1]]}<br>${D.sections[d[etat.fx]]} · ${D.sections[d[etat.fy]]}<br>coût GSA ${fmt(run.cout[di])} kg`); }
+  const nuage = {type: "scatter3d", mode: "markers", name: "visités", x: xs, y: ys, z: zs, text: txt,
+                 hovertemplate: "%{text}<extra></extra>", showlegend: false,
+                 marker: {size: 3.5, color: cs, colorscale: [[0, "#c9d8f0"], [1, "#0c2e6b"]], cmin: 0,
+                          cmax: Math.max(it.length - 1, 1), symbol: sym, line: {width: 0}}};
+  const cx = [], cy = [], cz = []; let best = Infinity;
+  for (let s = 0; s < n; s++) { const di = it[s][0];
+    if (run.ok[di] && run.masse[di] < best) { best = run.masse[di]; const d = run.designs[di];
+      cx.push(d[etat.fx]); cy.push(d[etat.fy]); cz.push(tr(run.cout[di]) + 2 * off); } }
+  const chemin = cx.length ? {type: "scatter3d", mode: "lines+markers", name: "meilleur admissible", x: cx, y: cy, z: cz,
+                 line: {color: "#d0342c", width: 5}, marker: {size: 3, color: "#d0342c"}, showlegend: false, hoverinfo: "skip"} : {...vide};
+  const dc = run.designs[it[etat.etape][0]];
+  const courant = {type: "scatter3d", mode: "markers", name: "étape courante", x: [dc[etat.fx]], y: [dc[etat.fy]],
+                   z: [tr(run.cout[it[etat.etape][0]]) + 3 * off], showlegend: false,
+                   marker: {size: 9, color: "#ffb000", line: {color: "#0b0b0b", width: 2}},
+                   hovertemplate: `${run.phases[it[etat.etape][1]]}<extra></extra>`};
+  return [nuage, chemin, courant];
+}
+function en2d(t) { const u = {...t, type: "scatter"}; delete u.z;
+  if (u.marker) u.marker = {...u.marker, size: (u.marker.size || 4) + 3};
+  if (u.line) u.line = {...u.line, width: 2.5}; return u; }
+function tracesTrajet() { const t = tracesTrajet3d(); return etat.vue === "3d" ? t : t.map(en2d); }
+
+function frontiere(ok, couleur, tirets) { const z = [];
+  for (let j = 0; j < N; j++) { const l = []; for (let i = 0; i < N; i++) l.push(ok[k(i, j)] ? 1 : 0); z.push(l); }
+  return {type: "contour", x: [...Array(N).keys()], y: [...Array(N).keys()], z: z, showscale: false,
+          contours: {start: 0.5, end: 0.5, size: 1, coloring: "lines"}, colorscale: [[0, couleur], [1, couleur]],
+          line: {width: 2.5, dash: tirets ? "dash" : "solid"}, hoverinfo: "skip"}; }
+
+let cache = null;
+const CONFIG = {responsive: true, displaylogo: false};
+function dessiner() { Plotly.react("graphe", [...cache.traces, ...tracesTrajet()], cache.layout, CONFIG); panneauEtape(); }
+
+function construire() {
+  const t0 = performance.now();
+  const base = designBase(), surfs = surfacesCochees(base);
+  // disponibilite des cases
+  const gsaOk = gsaDisponible(base), run = runCourant();
+  document.getElementById("l-gsa").classList.toggle("inactif", !gsaOk);
+  document.getElementById("s-gsa").disabled = !gsaOk;
+  document.getElementById("l-algo").classList.toggle("inactif", !(run && run.reseau));
+  document.getElementById("s-algo").disabled = !(run && run.reseau);
+  // echelle calee sur la surface principale (la premiere cochee)
+  let vals = surfs.length ? surfs[0][1].cout : [1, 10];
+  if (run) vals = [...vals, ...run.cout];
+  echelle.cmin = Math.max(Math.min(...vals), 1); echelle.cmax = Math.max(...vals);
+  echelle.plafond = Math.pow(10, Math.log10(echelle.cmin) + etat.plafondFrac * (Math.log10(echelle.cmax) - Math.log10(echelle.cmin)));
+  document.getElementById("plafond-val").textContent = fmt(echelle.plafond) + " kg";
+  const axe2 = (f) => ({title: {text: D.familles[f] + " (rang par masse)"}, tickvals: ticks, ticktext: ticks.map(r => D.sections[r]),
+                        tickfont: {size: 9}});
+  const traces = [];
+  if (etat.vue === "3d") {
+    surfs.forEach(([nom, s], r) => {
+      const t = {type: "surface", name: LIB_SURF[nom], x: [...Array(N).keys()], y: [...Array(N).keys()], z: matrice(s.cout), visible: true};
+      if (r === 0) Object.assign(t, {colorscale: "Viridis", cmin: tr(echelle.cmin), cmax: tr(echelle.plafond), text: survol(nom, s),
+        hovertemplate: "%{text}<extra></extra>", colorbar: {title: {text: etat.log ? "log10 coût" : "coût (kg)", side: "right"}, len: 0.6, thickness: 14}});
+      else Object.assign(t, {colorscale: [[0, COUL[nom]], [1, COUL[nom]]], showscale: false, opacity: 0.5,
+        hovertemplate: `${LIB_SURF[nom]} : %{z:.3f}<extra></extra>`});
+      traces.push(t);
+    });
+    while (traces.length < 4) traces.push({type: "scatter3d", mode: "markers", x: [null], y: [null], z: [null], showlegend: false, hoverinfo: "skip"});
+    cache = {traces, layout: {margin: {l: 0, r: 0, t: 10, b: 0}, paper_bgcolor: "#fcfcfb", showlegend: false, uirevision: "garder",
+      scene: {xaxis: {...axe2(etat.fx), gridcolor: "#e4e3df"}, yaxis: {...axe2(etat.fy), gridcolor: "#e4e3df"},
+              zaxis: {title: {text: etat.log ? "log10 coût (kg)" : "coût (kg)"}, gridcolor: "#e4e3df",
+                      range: [tr(echelle.cmin) - (etat.log ? 0.05 : 0), tr(echelle.plafond) + (etat.log ? 0.1 : 0.05 * echelle.plafond)]},
+              camera: {eye: {x: 1.6, y: -1.6, z: 0.9}}, aspectmode: "manual", aspectratio: {x: 1, y: 1, z: 0.7}}}};
+  } else {
+    if (surfs.length) { const [nom, s] = surfs[0];
+      traces.push({type: "heatmap", x: [...Array(N).keys()], y: [...Array(N).keys()], z: matrice(s.cout), colorscale: "Viridis",
+        zmin: tr(echelle.cmin), zmax: tr(echelle.plafond), text: survol(nom, s), hovertemplate: "%{text}<extra></extra>",
+        colorbar: {title: {text: etat.log ? "log10 coût" : "coût (kg)", side: "right"}, len: 0.7, thickness: 14}}); }
+    for (const [nom, s] of surfs) traces.push(frontiere(s.ok, nom === "gsa" ? "#ffffff" : COUL[nom], nom !== "gsa"));
+    const ax = (f) => ({...axe2(f), range: [-0.5, N - 0.5], showgrid: false, zeroline: false});
+    cache = {traces, layout: {margin: {l: 90, r: 10, t: 10, b: 80}, paper_bgcolor: "#fcfcfb", plot_bgcolor: "#fcfcfb", showlegend: false,
+      xaxis: ax(etat.fx), yaxis: {...ax(etat.fy), scaleanchor: "x"}}};
+  }
+  panneauSurface(surfs, base);
+  document.getElementById("calcul").textContent = `rendu ${Math.round(performance.now() - t0)} ms`;
+  dessiner();
+}
+
+// ------------------------------------------------------------------ panneaux
+function ligne(cle, val, cls, classeLigne) { return `<tr class="${classeLigne || ""}"><td>${cle}</td><td class="num ${cls || ""}">${val}</td></tr>`; }
+function panneauEtape() {
+  const run = runCourant(), t = document.getElementById("t-etape"), txt = document.getElementById("etape-txt");
+  if (!run) { t.innerHTML = ligne("—", "choisir une exécution"); txt.textContent = ""; return; }
+  const it = run.itineraire, s = etat.etape, di = it[s][0], d = run.designs[di];
+  let reelles = 0, best = null;
+  for (let q = 0; q <= s; q++) { if (it[q][2]) reelles++; const dq = it[q][0];
+    if (run.ok[dq] && (best === null || run.masse[dq] < run.masse[best])) best = dq; }
+  txt.textContent = `étape ${s + 1} / ${it.length} · ${run.phases[it[s][1]]}`;
+  let h = ligne("phase", run.phases[it[s][1]]);
+  for (let f = 0; f < NF; f++) h += ligne(D.familles[f], D.sections[d[f]], "", f === etat.fx || f === etat.fy ? "proj" : "");
+  h += ligne("coût GSA", fmt(run.cout[di]) + " kg") + ligne("masse", fmt(run.masse[di]) + " kg") +
+       ligne("verdict GSA", run.ok[di] ? "admissible" : "non admissible — " + run.gouv[di], run.ok[di] ? "ok" : "ko");
+  for (const nom of ["physique", "rangs"]) h += ligne(`coût prédit, ${LIB_SURF[nom]}`, fmt(coutsReseau(D.reseaux[nom], [d]).cout[0]) + " kg");
+  if (run.reseau) h += ligne("coût prédit, réseau de l'exécution", fmt(coutsReseau(run.reseau, [d]).cout[0]) + " kg");
+  h += ligne("analyses GSA jusqu'ici", reelles) +
+       ligne("meilleur admissible jusqu'ici", best === null ? "aucun" : fmt(run.masse[best]) + " kg");
+  t.innerHTML = h;
+}
+function panneauAlgo() {
+  const run = runCourant(), t = document.getElementById("t-algo");
+  if (!run) { t.innerHTML = ligne("meilleur design connu", fmt(MEILLEUR_CONNU) + " kg"); return; }
+  const mb = run.meilleur, fi = run.final;
+  let h = ligne("analyses GSA (distinctes)", run.n_gsa) + ligne("demandes (memo compris)", run.n_demandes) +
+          ligne("durée de l'exécution d'origine", Math.round(run.duree_s) + " s") +
+          ligne("meilleur admissible", `${fmt(run.masse[mb])} kg (+${(100 * (run.masse[mb] / MEILLEUR_CONNU - 1)).toFixed(2)} %)`);
+  if (fi !== mb) h += ligne("design retenu par l'algorithme", `${fmt(run.cout[fi])} kg de coût — ` + (run.ok[fi] ? "admissible" : "NON admissible"), run.ok[fi] ? "" : "ko");
+  t.innerHTML = h;
+}
+function panneauSurface(surfs, base) {
+  let h = ligne("projection", `${D.familles[etat.fx]} × ${D.familles[etat.fy]}`);
+  h += ligne("base (8 autres familles)", base.map((s, f) => f === etat.fx || f === etat.fy ? "·" : D.sections[s]).join(" "));
+  h += ligne("surface colorée", surfs.length ? LIB_SURF[surfs[0][0]] : "aucune");
+  for (const [nom, s] of surfs) {
+    let mi = 0; for (let p = 1; p < s.cout.length; p++) if (s.cout[p] < s.cout[mi]) mi = p;
+    const nAdm = s.ok.reduce((a, b) => a + (b ? 1 : 0), 0);
+    h += ligne(`${LIB_SURF[nom]} : minimum`, `${fmt(s.cout[mi])} kg (${D.sections[Math.floor(mi / N)]} / ${D.sections[mi % N]})`) +
+         ligne(`${LIB_SURF[nom]} : points admissibles`, `${nAdm} / ${N * N}`);
+  }
+  const g = D.reseaux.physique, r = D.reseaux.rangs;
+  h += ligne("réseaux globaux : données", `${D.n_designs_globaux.toLocaleString("fr-FR")} designs de l'étude`) +
+       ligne("erreur moy. log (A, Iy, Iz) — validation / plan F1×F2", `${g.MAE_log_validation.toFixed(3)} / ${g.MAE_log_plan_F1F2.toFixed(3)}`) +
+       ligne("erreur moy. log (rangs) — validation / plan F1×F2", `${r.MAE_log_validation.toFixed(3)} / ${r.MAE_log_plan_F1F2.toFixed(3)}`);
+  document.getElementById("t-surface").innerHTML = h;
+}
+
+// ------------------------------------------------------------------ commandes
+function choisirAlgo() {
+  etat.algo = document.getElementById("algo").value;
+  const gs = [...new Set(D.runs.filter(r => r.nom === etat.algo).map(r => r.graine))];
+  const sel = document.getElementById("graine");
+  sel.innerHTML = gs.map(g => `<option value="${g}">${g}</option>`).join(""); sel.disabled = gs.length <= 1;
+  choisirGraine();
+}
+function choisirGraine() {
+  etat.graine = +document.getElementById("graine").value || 0;
+  arreter();
+  const run = runCourant(), c = document.getElementById("etape");
+  c.max = run ? run.itineraire.length - 1 : 0; etat.etape = run ? run.itineraire.length - 1 : 0; c.value = etat.etape;
+  construire(); panneauAlgo();
+}
+let dernierCalcul = 0;
+function allerEtape(s) {
+  // base « design courant » : la coupe change a chaque etape (0,5 a 0,8 s de
+  // calcul des surfaces). Pendant la lecture, recalcul au plus une fois par
+  // seconde — le trajet, lui, avance a chaque pas ; coupe exacte a la pause.
+  etat.etape = s; document.getElementById("etape").value = s;
+  if (etat.base === "courant" && (!etat.minuterie || performance.now() - dernierCalcul > 1000)) {
+    construire(); dernierCalcul = performance.now();
+  } else dessiner();
+}
+function arreter() { const enLecture = !!etat.minuterie;
+  if (etat.minuterie) { clearInterval(etat.minuterie); etat.minuterie = null; }
+  document.getElementById("lecture").textContent = "▶ lecture";
+  if (enLecture && etat.base === "courant") construire(); }
+function lire() {
+  const run = runCourant(); if (!run) return;
+  if (etat.minuterie) { arreter(); return; }
+  if (etat.etape >= run.itineraire.length - 1) etat.etape = 0;
+  document.getElementById("lecture").textContent = "❚❚ pause";
+  etat.minuterie = setInterval(() => {
+    if (etat.etape >= run.itineraire.length - 1) { arreter(); return; }
+    allerEtape(etat.etape + 1);
+  }, +document.getElementById("vitesse").value);
+}
+function remplirFamilles() {
+  for (const id of ["fx", "fy"]) document.getElementById(id).innerHTML =
+    D.familles.map((l, f) => `<option value="${f}">${l}</option>`).join("");
+  document.getElementById("fx").value = etat.fx; document.getElementById("fy").value = etat.fy;
+}
+function choisirProjection(e) {
+  let fx = +document.getElementById("fx").value, fy = +document.getElementById("fy").value;
+  if (fx === fy) {                              // jamais la meme famille sur les deux axes : on echange
+    if (e.target.id === "fx") fy = etat.fx; else fx = etat.fy;
+    document.getElementById("fx").value = fx; document.getElementById("fy").value = fy; }
+  etat.fx = fx; etat.fy = fy; Plotly.purge("graphe"); construire();
+}
+
+document.getElementById("sous-titre").textContent =
+  `Pratt_30_bar_truss · 10 familles, 56 sections chacune · trajets = exécutions de l'étude principale (N = 560 pour les surrogates), rejouées à l'identique depuis le journal des analyses GSA`;
+const presents = new Set(D.runs.map(r => r.nom));
+document.getElementById("algo").innerHTML = Object.entries(LIB_ALGO).filter(([v]) => v === "aucun" || presents.has(v))
+  .map(([v, l]) => `<option value="${v}">${l}</option>`).join("");
+remplirFamilles();
+document.getElementById("fx").addEventListener("change", choisirProjection);
+document.getElementById("fy").addEventListener("change", choisirProjection);
+document.getElementById("base").addEventListener("change", e => { etat.base = e.target.value; construire(); });
+document.getElementById("algo").addEventListener("change", choisirAlgo);
+document.getElementById("graine").addEventListener("change", choisirGraine);
+document.getElementById("etape").addEventListener("input", e => { arreter(); allerEtape(+e.target.value); });
+document.getElementById("lecture").addEventListener("click", lire);
+for (const id of ["s-gsa", "s-physique", "s-rangs", "s-algo"]) document.getElementById(id).addEventListener("change", construire);
+document.getElementById("plafond").addEventListener("input", e => { etat.plafondFrac = +e.target.value / 1000; construire(); });
+for (const [id, log] of [["b-log", true], ["b-lin", false]]) document.getElementById(id).addEventListener("click", () => {
+  etat.log = log; document.getElementById("b-log").classList.toggle("actif", log);
+  document.getElementById("b-lin").classList.toggle("actif", !log); construire(); });
+for (const [id, vue] of [["b-3d", "3d"], ["b-dessus", "dessus"]]) document.getElementById(id).addEventListener("click", () => {
+  etat.vue = vue; document.getElementById("b-3d").classList.toggle("actif", vue === "3d");
+  document.getElementById("b-dessus").classList.toggle("actif", vue === "dessus"); Plotly.purge("graphe"); construire(); });
+choisirAlgo();
+</script>
+</body>
+</html>

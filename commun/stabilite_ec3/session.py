@@ -115,6 +115,10 @@ def verifier_barre(entree: dict) -> dict:
         return {
             "element": eid,
             "taux_stabilite": round(r["taux_stabilite"], 3),
+            # valeur NON arrondie : un verdict « taux <= 1 » pris sur
+            # l'arrondi laisse passer 1,0004 comme 1,000 (constate le
+            # 27/10/2026, etude Pratt surrogate) — a utiliser pour decider
+            "taux_stabilite_brut": float(r["taux_stabilite"]),
             "cas": r["cas"],
             "taux": {libelle: round(v, 3) for libelle, v in r["taux"].items()},
             "classe": classe["classe"],

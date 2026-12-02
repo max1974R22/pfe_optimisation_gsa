@@ -1,0 +1,7 @@
+Serie : IPE (18 sections, 324 configurations, 0.08 s/analyse GSA)
+Admissibles : 40 / 324
+Composantes connexes (voisinage un cran) : 1, tailles [40]
+Minima locaux (boite +-1 cran sur les 2 familles) : 2
+    858.2 kg  F1=IPE500   F2=IPE400   composante 0  ELU 0.49  stab 0.96/0.51  ELS 10.6/0.8 mm  M_B 149 kNm
+    864.2 kg  F1=IPE550   F2=IPE100   composante 0  ELU 0.36  stab 1.00/0.31  ELS 11.8/1.7 mm  M_B 2 kNm
+Critere gouvernant : deversement / stabilite 283, admissible 40, ELS (fleche L/200) 1

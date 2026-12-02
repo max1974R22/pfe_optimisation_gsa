@@ -314,7 +314,7 @@
         <button id="btn-optim-lancer" class="principal">Lancer l'optimisation</button>
         <button id="btn-optim-stop" class="secondaire" hidden>■ Arrêter</button>
         <label class="case" for="chk-stab-approfondie"
-               title="Décoché (défaut) : la stabilité n'est vérifiée que sur la barre qui gouverne l'ELU du groupe (ou de la famille cochée ci-dessous), à sa combinaison dimensionnante — rapide. Coché : vérifiée sur TOUTES les barres concernées, TOUTES leurs permutations et TOUTES leurs positions (0/25/50/75/100 %) — exhaustif, la case retenue est le maximum absolu sur tout le périmètre vérifié.">
+               title="Décoché (défaut) : la stabilité n'est vérifiée que sur la barre qui gouverne l'ELU du groupe (ou de la famille cochée ci-dessous), à sa combinaison dimensionnante — rapide. Coché : vérifiée sur TOUTES les barres concernées, TOUTES leurs permutations et TOUTES leurs positions (0/25/50/75/100 %) — exhaustif, la case retenue est le maximum absolu sur tout le périmètre vérifié. S'applique AUSSI aux critères de stabilité globaux (éléments nommés instab_bar_X, encadré Critères) : toutes leurs cases sont alors vérifiées elles aussi, au lieu de la seule case qui gouverne leur ELU combiné.">
           <input type="checkbox" id="chk-stab-approfondie">
           stabilité approfondie (toutes les barres × toutes les permutations × toutes les positions)
         </label>
@@ -357,14 +357,20 @@
         <div class="stats-perf" id="optim-stats"></div>
 
         <!-- même graphique que l'onglet Opt. globale (app.js::dessinerGraphe),
-             ici un point par SECTION essayée : le poids du groupe qu'elle
-             donne, et son verdict complet (ELU + ELS + stabilité par barre +
-             critères d'instabilité globaux). -->
+             ici un point par SECTION essayée : le COÛT du groupe qu'elle donne
+             (commun/opti/cout.py, cf. _cout_candidat_optim) et son verdict
+             complet (ELU + ELS + stabilité par barre + critères d'instabilité
+             globaux). Une section qui vérifie tout coûte exactement le poids
+             du groupe ; une section en dépassement est pénalisée et sort par
+             le haut (plafond = coût initial). -->
         <figure class="graphe-progression" id="graphe-optim-bloc">
-          <figcaption>Poids du groupe pour chaque section essayée —
+          <figcaption>Coût du groupe pour chaque section essayée —
             <span class="pt-legende ok">■</span> vérifie tout,
             <span class="pt-legende ko">■</span> refusée.
-            Le trait suit le meilleur poids atteint.
+            Le trait suit le meilleur coût atteint.
+            Une section qui vérifie tout coûte exactement le poids du groupe ;
+            une section en dépassement est pénalisée et sort du cadre par le
+            haut (rien n'est tracé au-dessus du coût initial).
             <span class="calcule">Molette = zoom, glisser = déplacer,
               double-clic = vue d'ensemble.</span></figcaption>
           <div id="graphe-optim"></div>
@@ -449,7 +455,7 @@
             vérifier l'ELU sur toutes les familles acier
           </label>
           <label class="case" for="chk-global-stab-approfondie"
-                 title="Décoché (défaut) : la stabilité est vérifiée sur la barre qui gouverne l'ELU de CHAQUE famille du périmètre, à sa combinaison dimensionnante. Coché : TOUTES les barres de chaque famille, TOUTES leurs permutations et TOUTES leurs positions (0/25/50/75/100 %) — exhaustif, la case retenue est le maximum absolu sur toute la famille (plus lent, mais chaque vérification ne coûte que ~30 µs).">
+                 title="Décoché (défaut) : la stabilité est vérifiée sur la barre qui gouverne l'ELU de CHAQUE famille du périmètre, à sa combinaison dimensionnante. Coché : TOUTES les barres de chaque famille, TOUTES leurs permutations et TOUTES leurs positions (0/25/50/75/100 %) — exhaustif, la case retenue est le maximum absolu sur toute la famille (plus lent, mais chaque vérification ne coûte que ~30 µs). S'applique AUSSI aux critères de stabilité globaux (éléments nommés instab_bar_X, encadré Critères) : toutes leurs cases sont alors vérifiées elles aussi, au lieu de la seule case qui gouverne leur ELU combiné.">
             <input type="checkbox" id="chk-global-stab-approfondie">
             stabilité approfondie
           </label>

@@ -1,0 +1,50 @@
+{
+  "charge_kN_m": 15.0,
+  "optimum_config": [
+    5,
+    11,
+    19,
+    15,
+    15
+  ],
+  "optimum_sections": "IPEA200 / IPEA160 / IPEA100 / IPEAA140 / IPEAA140",
+  "optimum_masse_kg": 58.199999999999996,
+  "optimum_vm_max_MPa": 234.2600835574119,
+  "optimum_uz_mm": -16.360003501176834,
+  "candidats_verifies_gsa": 34,
+  "marge_elu": 0.05078923444686764,
+  "marge_els": 0.01,
+  "erreur_max_python_vs_gsa_taux_elu": 0.01692974481562255,
+  "erreur_max_python_vs_gsa_taux_els": 2.997316306618813e-07,
+  "n_configurations_5d": 7962624,
+  "n_admissibles_5d_python": 523716,
+  "composantes_connexes_5d_python": 66,
+  "tailles_composantes_5d": [
+    523244,
+    307,
+    12,
+    9,
+    9,
+    8,
+    7,
+    5,
+    4,
+    4
+  ],
+  "optimum_dans_composante_origine": false,
+  "cout_min_config": [
+    5,
+    11,
+    19,
+    15,
+    15
+  ],
+  "cout_min_sections": "IPEA200 / IPEA160 / IPEA100 / IPEAA140 / IPEAA140",
+  "cout_min_kg": 58.199999999999996,
+  "cout_min_masse_kg": 58.199999999999996,
+  "cout_min_admissible": true,
+  "cout_min_verifies_gsa": 28,
+  "uniforme_min_sections": "IPEAA200 / IPEAA200 / IPEAA200 / IPEAA200 / IPEAA200",
+  "uniforme_min_masse_kg": 90.0,
+  "origine_masse_kg": 112.0
+}

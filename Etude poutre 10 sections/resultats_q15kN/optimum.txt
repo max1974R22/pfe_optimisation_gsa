@@ -1,0 +1,17 @@
+CHARGE 15 kN/m
+
+OPTIMUM GLOBAL (plus legere configuration admissible, confirmee dans GSA)
+  sections F1..F5 : IPEA200 / IPEA160 / IPEA100 / IPEAA140 / IPEAA140
+  masse           : 58.20 kg (origine IPE200 : 112.0 kg, meilleure uniforme IPEAA200 : 90.00 kg)
+  VM max 234.3 MPa, Uz centre -16.36 mm
+  34 candidats verifies dans GSA (pre-filtre Python, marges ELU 0.051 / ELS 0.010)
+
+MINIMUM DE LA FONCTION COUT (confirme dans GSA)
+  IPEA200 / IPEA160 / IPEA100 / IPEAA140 / IPEAA140 -> cout 58.20 kg-eq., masse 58.20 kg, ADMISSIBLE (= optimum)
+  28 configurations verifiees dans GSA
+
+ESPACE 5D (solveur Python Timoshenko, recale sur GSA)
+  erreur max vs GSA : taux ELU 1.69e-02, taux ELS 3.00e-07
+  7962624 configurations, 523716 admissibles (6.6%)
+  66 composante(s) connexe(s) (voisinage : une famille d'un cran de catalogue) ; tailles : 523244, 307, 12, 9, 9, 8, 7, 5...
+  optimum dans la meme composante que l'origine : NON

@@ -84,13 +84,17 @@ def _chainer(elems: list[dict], profils: dict[int, str]
     IPE750x220') — exiger la MEME propriete rejetait a tort toute chaine de
     ce genre de modele (bug constate le 08/09/2026).
 
+    Une chaine d'un seul element est valide (longueur = celle de l'element).
+
     Leve `StabiliteGlobaleError` si les elements ne portent pas tous le meme
     PROFIL, ou ne forment pas un unique segment continu (embranchement,
     boucle, ou composantes disjointes)."""
-    if len(elems) < 2:
-        raise StabiliteGlobaleError(
-            "un seul élément porte ce nom — une barre globale en exige au "
-            "moins deux (sinon la longueur réelle de l'élément suffit).")
+    # Une chaine d'UN seul element est admise (depuis le 30/11/2026) : elle
+    # sert a nommer une barre simple a verifier (la plus sollicitee d'une
+    # famille de diagonales ou de montants, par exemple) sans activer la
+    # verification de stabilite de toutes les barres, une par une.
+    if not elems:
+        raise StabiliteGlobaleError("aucun élément ne porte ce nom.")
     vus = {profils.get(e["propriete"], "") for e in elems}
     if len(vus) > 1:
         raise StabiliteGlobaleError(

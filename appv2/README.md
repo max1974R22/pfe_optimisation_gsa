@@ -248,6 +248,44 @@ l'onglet Optimisation comme des sections retenues par l'Opt. globale. Ils ne
 sont vérifiés que sur les candidats qui passent déjà ELU et ELS — mêmes
 économies que la stabilité par barre.
 
+### Quelle case est réellement vérifiée — et le piège qu'elle cache
+
+Vérifier la stabilité EC3 §6.3 coûte cher : il faut choisir **où** l'appliquer.
+Deux stratégies, commandées par la case **« stabilité approfondie »** (présente
+dans l'onglet Optimisation comme dans l'Opt. globale) :
+
+- **décochée (défaut, rapide)** — une seule case est vérifiée : celle qui
+  gouverne le critère **ELU combiné** (`max(|C1|,|C2|)/fy`,
+  `commun/dimensionnant.py::contraintes_c1_c2`) ;
+- **cochée (exhaustif)** — **toutes** les cases (barre × permutation × position)
+  sont passées dans les formules EC3, et le **maximum réel** est retenu.
+
+Le mode rapide est une **heuristique, pas une borne** : rien ne garantit que le
+point le plus sollicité en contrainte élastique combinée soit celui qui gouverne
+le flambement ou le déversement. Les facteurs de réduction du §6.3 dépendent
+aussi de la **forme** du diagramme de moment (`Cm`/`kyy`, `C1` de l'Annexe MCR
+→ `Mcr`) et du **rapport N/M**, pas seulement de leur amplitude au point
+vérifié. Mesuré sur `Pratt_30_bar_truss`, candidat `IPEA600` :
+
+| critère | rapide | exhaustif |
+|---|---|---|
+| `instab_bar_1` | **1,167** — déversement, élément 28, abscisse 0 m | **7,144** — fléchi + comprimé zz, élément **13**, abscisse **18 m** |
+| `instab_bar_2` | 16,707 — flambement, élément 11 | 16,707 — identique |
+
+Sur `instab_bar_1` le mode rapide annonçait un critère quasi tenu (1,167) là où
+le maximum réel vaut **7,144** — autre élément, autre abscisse, autre mode de
+ruine. Sur `instab_bar_2`, les deux coïncident : l'heuristique n'est pas
+systématiquement fausse, elle est simplement **non fiable**. Depuis que le
+moteur de stabilité est en Python (~30 µs par vérification), l'exhaustif coûte
+peu : le run complet ci-dessus passe de 3,2 s à 3,5 s.
+
+Depuis le 11/09, cette case gouverne **aussi** les critères d'instabilité
+globale (`instab_bar_X`), qui n'avaient jusque-là **que** le mode rapide. Et le
+bouton **« Vérifier »** de l'encadré Stabilité globale (onglet Critères) est
+**toujours exhaustif**, sans condition : c'est un geste manuel, un seul appel —
+le surcoût y est négligeable (153 ms pour les deux critères ci-dessus) et c'est
+le seul moyen de garantir que le taux affiché est bien le maximum sur la chaîne.
+
 La case « prise en compte » (onglet **Critères**, encadré Instabilité) est le
 commutateur : **décochée, aucun classeur Excel n'est ouvert** et une section
 est retenue sur ELU + ELS seuls (bien plus rapide, mais ni flambement ni
@@ -341,9 +379,33 @@ comptent quand même dans la numérotation des essais, cf. `app.js::
 dessinerGrapheGlobal`).
 
 Le **même graphique figure dans l'onglet Optimisation** (`dessinerGrapheOptim`),
-un point par section essayée : en ordonnée le poids du groupe qu'elle donne, en
-couleur son verdict **complet** (ELU + ELS + stabilité par barre + critères
-d'instabilité globaux). Les deux sont **zoomables** — molette (zoom centré sur
+un point par section essayée, et **avec la même ordonnée : le coût**
+(`commun/opti/cout.py`, calculé serveur par `_cout_candidat_optim`, reçu dans
+`couts[nom]`), en couleur son verdict **complet** (ELU + ELS + stabilité par
+barre + critères d'instabilité globaux).
+
+Ce que ça change à la lecture : une section qui vérifie tout a `K = 0`, donc un
+coût **exactement égal au poids du groupe** — le bas du nuage se lit comme
+avant. Une section en dépassement est pénalisée et **sort du cadre par le
+haut** (même plafonnement que l'Opt. globale : rien n'est tracé au-dessus du
+coût initial, `meta.cout_initial_kg`). Le nuage visible ne contient donc que
+des configurations réellement intéressantes. Mesuré sur `Pratt_1_ELS_test`,
+groupe `Membrure haute` (14 candidats) : les 3 sections qui vérifient tout ont
+`coût / poids = 1,00` exactement, les autres montent de 1,02 à 1,41 (`RHS180x60x4`,
+taux ELU 1,068 → coût 81,1 kg pour 57,6 kg de masse) — 7 points tracés,
+7 exclus, axe plafonné à 60,3 sans être étiré par l'outlier à 81,1.
+La pénalité étant **progressive** (quadratique dans le dépassement, cf.
+`cout.py`), une section qui rate de 0,4 % ne « saute » que de ~1 % : elle reste
+dans le nuage, mais en **rouge** — c'est la couleur, pas l'ordonnée, qui tranche
+le verdict. La stabilité **globale** (`instab_bar_X`) a son propre terme dans
+`cout.py` depuis le 12/10/2026 (`taux_stab_glob`, un taux par critère normalisé
+par son seuil, dans K avec l'ELU et la stabilité par barre) : elle gate le
+verdict ET entre dans le coût, dans les deux onglets (`_cout_candidat_optim`,
+`_CtxGlobal.cout`, via `_taux_stab_globale_normalises`). Comme le reste de la
+stabilité, elle n'est calculée que si l'ELU et l'ELS passent : une
+configuration qui échoue déjà à l'ELU n'en porte donc pas la pénalité.
+
+Les deux sont **zoomables** — molette (zoom centré sur
 le curseur), glisser (déplacer), double-clic (vue d'ensemble) : la fenêtre
 affichée est tenue en unités *données* et le SVG redessiné à chaque geste, si
 bien que les graduations se recalculent au lieu de grossir (ce que ferait un
@@ -404,7 +466,7 @@ formule, principe du dépôt) :
 | `POST /api/elu/start` | `{modele, sections?: [id], criteres?, nuance_modele?, elu?, els?, criteres_els?}` → `{job}` |
 | `GET /api/elu/poll?job=&depuis=` | nouvelles lignes, meta, état |
 | `POST /api/elu/stop` | coupe le calcul entre deux paquets de barres |
-| `POST /api/optim/start` · `poll` · `stop` · `charger-section` | optimisation d'**un** groupe ; chaque candidat porte `aire_m2`, les trois taux et leurs gouvernants |
+| `POST /api/optim/start` · `poll` · `stop` · `charger-section` | optimisation d'**un** groupe ; chaque candidat porte `aire_m2`, les trois taux et leurs gouvernants. `poll` renvoie les candidats **par tranche** (`depuis=`) mais `stab` et `couts` **en entier** : ces deux-là ne sont connus qu'**après** l'envoi du candidat auquel ils se rapportent (`couts[nom]` = l'ordonnée du graphique, cf. `_cout_candidat_optim`) |
 | `POST /api/excel-barre` | ouvre le classeur Predim **visible**, pré-rempli avec le torseur d'une barre sur sa combinaison dimensionnante |
 | `POST /api/excel-candidat` | `{contexte: "optim"\|"global", job, nom, famille? (global)}` → ouvre le classeur Predim pour la ligne sélectionnée du détail Optimisation, **sans rouvrir GSA** (torseur, C1/C2/k/kw et classe déjà connus du job) |
 | `POST /api/global/start` | `{modele, familles: [{section, coefs?}] DANS L'ORDRE, algo, profondeur?, avec_stabilite?, elu_perimetre_complet?, …}` → `{job}` |
@@ -709,3 +771,46 @@ formule, principe du dépôt) :
   (la carte de statistiques les affiche à la place de « profondeur N »).
   Vérifié bout en bout : 6 × 3 = **18 essais**, 8 × 5 = **40**, 10 × 4 = **40**,
   répartition exacte par génération, réglages relus tels quels dans `meta`.
+
+- **Stabilité exhaustive + graphique en coût dans l'onglet Optimisation**
+  (11/09/2026, demande utilisateur) — deux changements liés par la même
+  question : *que mesure-t-on vraiment ?*
+
+  *Stabilité rigoureuse.* Le mode « stabilité approfondie » vérifiait déjà
+  toutes les cases barre × permutation × position, mais **pas** les critères
+  d'instabilité globale (`instab_bar_X`), restés sur la seule case gouvernant
+  l'ELU combiné. `_verifier_critere_stab_globale` accepte désormais
+  `exhaustif` et boucle sur toutes les cases de la chaîne, en retenant le pire
+  taux ; le diagramme de moment (0/50/100 % de la chaîne) ne dépendant que de
+  la permutation, il est mis en cache et non recalculé par position. Câblé sur
+  la case « stabilité approfondie » existante (les deux onglets), et **toujours
+  actif** pour le bouton « Vérifier » de l'onglet Critères. Mesuré sur
+  `Pratt_30_bar_truss`, candidat `IPEA600` : `instab_bar_1` passe de **1,167**
+  (déversement, élément 28, abscisse 0) à **7,144** (fléchi + comprimé zz,
+  élément 13, abscisse 18 m) — la case qui gouverne la stabilité n'était ni le
+  même élément, ni la même abscisse, ni le même mode de ruine. `instab_bar_2`
+  donne 16,707 dans les deux modes : l'heuristique n'est pas toujours fausse,
+  elle est non fiable. Coût : run complet 3,2 s → 3,5 s ; bouton « Vérifier »
+  153 ms pour les deux critères. Non-régression : mode rapide inchangé
+  (`cases = [argmax]`, exactement l'ancien calcul) ; `Pratt_1_ELS_test`
+  `Membrure haute` redonne 14 candidats et `RHS100x50x7.1` recommandée.
+
+  *Graphique en coût.* L'ordonnée de l'onglet Optimisation était le poids du
+  groupe ; c'est maintenant le **coût** (`commun/opti/cout.py`), calculé
+  serveur par `_cout_candidat_optim` sur la masse du **groupe** (pas du modèle)
+  avec les mêmes `PARAMS_COUT` que l'algorithme génétique et la même
+  normalisation `taux / coefficient`. Vérifié sur `Pratt_1_ELS_test`
+  (14 candidats) : les 3 sections qui vérifient tout ont `coût = poids`
+  **exactement** (60,0 / 60,0 / 58,8), les autres montent de ×1,02 à ×1,41
+  (`RHS180x60x4` : taux ELU 1,068 → 81,1 kg pour 57,6 kg de masse) ; 7 points
+  tracés, 7 exclus au-dessus du plafond `cout_initial_kg = 60,3`, axe gradué
+  57/58/60 sans être étiré par l'outlier à 81,1, zoom molette + double-clic
+  toujours bons, aucun `NaN`. **Piège corrigé** : le coût n'est connu
+  qu'**après** la vérification de stabilité, donc après l'envoi du candidat
+  (`job.candidats[depuis:]`, incrémental) — il transite par un dict `couts`
+  renvoyé en entier à chaque sondage, comme `stab`. Et le `break` de l'arrêt
+  automatique sautait par-dessus le calcul : le dernier candidat restait sans
+  ordonnée (constaté en test, corrigé — 14/14 candidats ont leur coût).
+  Non-régression du génétique après le renommage `PARAMS_COUT_GENETIQUE` →
+  `PARAMS_COUT` : 6 × 3 = 18 essais, `cout_initial_kg` = 25 212,1, graphique
+  en mode « Coût » à 16 points, 0 erreur console, 0 erreur serveur.

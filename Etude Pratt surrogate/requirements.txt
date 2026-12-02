@@ -1,0 +1,5 @@
+# Etude Pratt surrogate — en plus de ../requirements.txt (pythonnet, numpy,
+# xlwings, pywin32 : imports de appv2/server.py et du pont GSA)
+torch>=2.4          # reseau de neurones (CPU suffit : ~7 000 parametres)
+scipy>=1.11         # scipy.stats.qmc.LatinHypercube
+matplotlib>=3.8     # figures.py

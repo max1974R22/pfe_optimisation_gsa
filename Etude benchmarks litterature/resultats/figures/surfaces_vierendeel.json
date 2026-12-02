@@ -1,0 +1,51 @@
+{
+ "reference": {
+  "n_admissibles": 19,
+  "optimum_kg": 19992.0,
+  "optimum_rangs": [
+   50,
+   54
+  ],
+  "optimum_sections": [
+   "IPEO550",
+   "IPEV600"
+  ]
+ },
+ "resistance": {
+  "n_admissibles": 53,
+  "optimum_kg": 18441.6,
+  "optimum_rangs": [
+   54,
+   46
+  ],
+  "optimum_sections": [
+   "IPEV600",
+   "IPE500"
+  ]
+ },
+ "5cas": {
+  "n_admissibles": 2,
+  "optimum_kg": 24648.0,
+  "optimum_rangs": [
+   55,
+   54
+  ],
+  "optimum_sections": [
+   "IPE750x220",
+   "IPEV600"
+  ],
+  "repartition_cas": {
+   "C4": 648,
+   "C3": 1978,
+   "C5": 500,
+   "C2": 10
+  },
+  "repartition_cas_admissibles": {
+   "C3": 2
+  },
+  "optimum_gouvernant": [
+   "C3",
+   "stab_F2"
+  ]
+ }
+}

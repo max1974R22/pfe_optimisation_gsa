@@ -232,6 +232,12 @@ SEUIL_KO_CONSECUTIFS = 10
 # economie (cf. `contraintes_derivees_par_permutation`).
 CRITERES_OPTIM = ("combine", "torsion", "cisaillement")
 
+# parametres de la fonction cout (`commun/opti/cout.py`), PARTAGES par les deux
+# onglets : l'algorithme genetique de l'Opt. globale (son critere de selection)
+# et le graphique de l'onglet Optimisation (son ordonnee). Les mêmes valeurs des
+# deux cotes, pour que « le cout » designe la meme grandeur dans toute l'appli.
+PARAMS_COUT = ParametresCout()
+
 # masse equivalente d'une section dont la designation catalogue est inconnue
 # (profil 'STD ...' saisi a la main) : aire GSA x densite acier
 DENSITE_ACIER_KG_M3 = 7850.0
@@ -524,7 +530,8 @@ def _stab_globale_du_modele(m, reglages: dict | None = None) -> list[dict]:
 
 
 def _verifier_critere_stab_globale(critere: dict, resultat, sections: dict,
-                                   nuance: str, coefficient_defaut: float = 1.0) -> dict:
+                                   nuance: str, coefficient_defaut: float = 1.0,
+                                   exhaustif: bool = False) -> dict:
     """Verifie UN critere de stabilite globale sous UNE combinaison ELU.
 
     `coefficient_defaut` : seuil OK/KO a utiliser si le critere n'a pas le
@@ -534,25 +541,35 @@ def _verifier_critere_stab_globale(critere: dict, resultat, sections: dict,
     renvoye sous `coefficient_effectif`, pour que l'appelant n'ait pas a
     refaire le repli lui-meme.
 
+    `exhaustif` : FAUX (defaut) — UNE seule case verifiee, celle qui gouverne
+    le critere ELU « combine » (max(|C1|,|C2|)/fy, cf. `dimensionnant.
+    contraintes_c1_c2`) ; rapide, mais approximatif — rien ne garantit que le
+    point le plus sollicite en contrainte elastique combinee soit aussi celui
+    qui gouverne le flambement/deversement (les facteurs de reduction §6.3
+    dependent aussi de la FORME du diagramme de moment — Cm/kyy — et du
+    rapport N/M, pas seulement de leur amplitude au point verifie). VRAI —
+    TOUTES les cases (permutation, position) de la chaine sont verifiees et
+    la PIRE (taux_stabilite maximal) est retenue : exhaustif, plus couteux
+    (une verification EC3 par case au lieu d'une seule), meme principe que
+    `_CtxGlobal._cases_stabilite` pour les barres.
+
     Meme demarche que `_torseur_dimensionnant`/`_entrees_classeur` pour une
     barre isolee, generalisee a la CHAINE entiere (cf.
     `commun/stabilite_globale.py::diagramme`, qui la ramene a un tableau
     (permutation, position, 6) identique en forme a celui d'une seule barre) :
-
-      1. la case (permutation, position-le-long-de-la-chaine) qui gouverne le
-         critere ELU « combine » (max(|C1|,|C2|)/fy, cf. `dimensionnant.
-         contraintes_c1_c2`) donne le torseur N/My/Mz du point de verification ;
-      2. le diagramme de moment (My/Mz a 0/50/100 % de la longueur TOTALE de
-         la chaine, PAS de l'element qui porte le point de l'etape 1) est
-         echantillonne dans la MEME permutation par interpolation lineaire sur
-         l'abscisse globale (`interpoler`) — c'est lui qui alimente C1/C2 de
-         l'Annexe MCR pour le deversement.
+    le torseur N/My/Mz de chaque case verifiee vient du tableau ; le diagramme
+    de moment (My/Mz a 0/50/100 % de la longueur TOTALE de la chaine, PAS de
+    l'element qui porte la case) est echantillonne dans la MEME permutation
+    par interpolation lineaire sur l'abscisse globale (`interpoler`) — c'est
+    lui qui alimente C1/C2 de l'Annexe MCR pour le deversement ; il ne depend
+    que de la permutation (pas de la position dans la chaine), et n'est donc
+    calcule qu'UNE FOIS par permutation meme en mode exhaustif.
 
     Renvoie le dict de metadonnees du critere (nom, longueur totale, longueurs
     de flambement/deversement effectives) fusionne avec le resultat de
-    `session.verifier` (taux_stabilite, cas, C1/C2...), ou un champ `erreur`
-    explicatif si le critere n'est pas exploitable (chaine mal formee, section
-    non acier, aucun resultat)."""
+    `session.verifier` (taux_stabilite, cas, C1/C2...) de la case retenue, ou
+    un champ `erreur` explicatif si le critere n'est pas exploitable (chaine
+    mal formee, section non acier, aucun resultat)."""
     ligne = {
         "nom": critere["nom"], "actif": critere.get("actif", True),
         "probleme": critere.get("probleme"),
@@ -582,21 +599,15 @@ def _verifier_critere_stab_globale(critere: dict, resultat, sections: dict,
         ligne["erreur"] = str(ex)
         return ligne
 
-    c1, c2 = contraintes_c1_c2(efforts, aire, wpl_y, wpl_z)
-    amplitude = np.maximum(c1, -c2)
-    plat = int(np.argmax(amplitude))
-    perm, pos = divmod(plat, amplitude.shape[1])
     longueur_totale = critere["longueur_totale_m"]
-    my_dmf = [interpoler_stab_globale(efforts[perm, :, _I_MYY], abscisses_m, x) / 1e3
-             for x in (0.0, longueur_totale / 2.0, longueur_totale)]
-    mz_dmf = [interpoler_stab_globale(efforts[perm, :, _I_MZZ], abscisses_m, x) / 1e3
-             for x in (0.0, longueur_totale / 2.0, longueur_totale)]
-    N, Vy, Vz, Mxx, My, Mz = _composantes_torseur(efforts, perm, pos)
-    torseur = {"N": {"max": N, "min": N, "enveloppe": N},
-              "Vz": {"max": Vz, "min": Vz, "enveloppe": Vz},
-              "Vy": {"max": Vy, "min": Vy, "enveloppe": Vy},
-              "My": {"max": My, "min": My, "enveloppe": My},
-              "Mz": {"max": Mz, "min": Mz, "enveloppe": Mz}}
+    nperm, npos_tot = efforts.shape[0], efforts.shape[1]
+    if exhaustif:
+        cases = [(p, i) for p in range(nperm) for i in range(npos_tot)]
+    else:
+        c1, c2 = contraintes_c1_c2(efforts, aire, wpl_y, wpl_z)
+        amplitude = np.maximum(c1, -c2)
+        plat = int(np.argmax(amplitude))
+        cases = [divmod(plat, npos_tot)]
 
     try:
         famille, nom_profil, _ = _profil_predim(sect.get("profil", ""))
@@ -615,21 +626,58 @@ def _verifier_critere_stab_globale(critere: dict, resultat, sections: dict,
         coefs["longueur_flambement_z_m"] = critere["longueur_flambement_z_m"]
     if critere.get("longueur_deversement_m") is not None:
         coefs["longueur_deversement_m"] = critere["longueur_deversement_m"]
-    bt = {"element": critere["nom"], "profil_gsa": sect.get("profil", ""),
-          "longueur_m": longueur_totale, "torseur": torseur,
-          "my_debut_milieu_fin": my_dmf, "mz_debut_milieu_fin": mz_dmf}
-    entree_dict, _ = _entrees_classeur(bt, nuance, coefs, False,
-                                       profil_force=(famille, nom_profil))
+
+    # diagramme de moment (0/50/100 % de la chaine) : ne depend que de la
+    # permutation, mis en cache pour ne pas le recalculer a chaque position
+    # verifiee de la meme permutation (mode exhaustif)
+    diagrammes_perm: dict[int, tuple[list[float], list[float]]] = {}
+
+    def _diagramme(perm: int) -> tuple[list[float], list[float]]:
+        if perm not in diagrammes_perm:
+            diagrammes_perm[perm] = (
+                [interpoler_stab_globale(efforts[perm, :, _I_MYY], abscisses_m, x) / 1e3
+                 for x in (0.0, longueur_totale / 2.0, longueur_totale)],
+                [interpoler_stab_globale(efforts[perm, :, _I_MZZ], abscisses_m, x) / 1e3
+                 for x in (0.0, longueur_totale / 2.0, longueur_totale)])
+        return diagrammes_perm[perm]
+
+    pire, erreurs = None, []
     with _session_stabilite() as session:
-        r = session.verifier({"element": critere["nom"], **entree_dict})
-    # decode la position-chaine gouvernante (case ELU) vers l'element PHYSIQUE
-    # et l'abscisse globale ou elle a ete lue, pour l'affichage
-    idx_element, idx_local = divmod(pos, POSITIONS)
-    ligne.update(r)
+        for perm, pos in cases:
+            my_dmf, mz_dmf = _diagramme(perm)
+            N, Vy, Vz, Mxx, My, Mz = _composantes_torseur(efforts, perm, pos)
+            torseur = {"N": {"max": N, "min": N, "enveloppe": N},
+                      "Vz": {"max": Vz, "min": Vz, "enveloppe": Vz},
+                      "Vy": {"max": Vy, "min": Vy, "enveloppe": Vy},
+                      "My": {"max": My, "min": My, "enveloppe": My},
+                      "Mz": {"max": Mz, "min": Mz, "enveloppe": Mz}}
+            bt = {"element": critere["nom"], "profil_gsa": sect.get("profil", ""),
+                  "longueur_m": longueur_totale, "torseur": torseur,
+                  "my_debut_milieu_fin": my_dmf, "mz_debut_milieu_fin": mz_dmf}
+            entree_dict, _ = _entrees_classeur(bt, nuance, coefs, False,
+                                               profil_force=(famille, nom_profil))
+            r = session.verifier({"element": critere["nom"], **entree_dict})
+            if r.get("erreur") or r.get("taux_stabilite") is None:
+                erreurs.append(r.get("erreur") or "taux illisible")
+                continue
+            if pire is None or r["taux_stabilite"] > pire["taux_stabilite"]:
+                # decode la position-chaine gouvernante vers l'element
+                # PHYSIQUE et l'abscisse globale ou elle a ete lue
+                idx_element, _idx_local = divmod(pos, POSITIONS)
+                pire = {
+                    **r, "perm": perm + 1,
+                    "element_gouvernant": critere["chaine"][idx_element]["element"],
+                    "abscisse_gouvernante_m": round(float(abscisses_m[pos]), 3),
+                    "torseur_kN": {"N_kN": N, "Vy_kN": Vy, "Vz_kN": Vz,
+                                  "Mxx_kNm": Mxx, "My_kNm": My, "Mz_kNm": Mz},
+                    "my_debut_milieu_fin": my_dmf, "mz_debut_milieu_fin": mz_dmf,
+                }
+    if pire is None:
+        ligne["erreur"] = erreurs[0] if erreurs else \
+            "aucun taux de stabilité lisible sur cette chaîne"
+        return ligne
+    ligne.update(pire)
     ligne.update({
-        "perm": perm + 1,
-        "element_gouvernant": critere["chaine"][idx_element]["element"],
-        "abscisse_gouvernante_m": round(float(abscisses_m[pos]), 3),
         "longueur_flambement_y_m_effective": coefs.get(
             "longueur_flambement_y_m", longueur_totale),
         "longueur_flambement_z_m_effective": coefs.get(
@@ -639,13 +687,6 @@ def _verifier_critere_stab_globale(critere: dict, resultat, sections: dict,
         # seuil OK/KO EFFECTIVEMENT applique (le sien, sinon le partage) —
         # cf. docstring
         "coefficient_effectif": critere.get("coefficient") or coefficient_defaut,
-        # tout ce qu'il faut pour rouvrir Excel SANS refaire ce calcul (meme
-        # role que job.stab[nom] pour un candidat d'optimisation, cf.
-        # `_ouvrir_excel_connu`) : le torseur de la case gouvernante (kN/kNm,
-        # a plat), le diagramme de moment et le profil resolu.
-        "torseur_kN": {"N_kN": N, "Vy_kN": Vy, "Vz_kN": Vz,
-                      "Mxx_kNm": Mxx, "My_kNm": My, "Mz_kNm": Mz},
-        "my_debut_milieu_fin": my_dmf, "mz_debut_milieu_fin": mz_dmf,
         "profil_gsa": sect.get("profil", ""),
         "profil_famille": famille, "profil_nom": nom_profil,
         "nuance": nuance,
@@ -656,9 +697,17 @@ def _verifier_critere_stab_globale(critere: dict, resultat, sections: dict,
 def stabilite_globale_verifier(params: dict) -> dict:
     """Verifie tous les criteres de stabilite globaux (elements nommes
     `instab_bar_X`) du modele, sous la combinaison ELU choisie (ou detectee
-    par nom, cf. `refs_elu_els`). Calcul SYNCHRONE et rapide (un critere =
-    une extraction GSA + un appel `commun/stabilite_ec3`), contrairement aux
-    jobs ELU/Optimisation — pas de file d'attente necessaire."""
+    par nom, cf. `refs_elu_els`). Calcul SYNCHRONE (un critere = une
+    extraction GSA + un appel `commun/stabilite_ec3` PAR CASE, cf. ci-dessous),
+    contrairement aux jobs ELU/Optimisation — pas de file d'attente necessaire.
+
+    EXHAUSTIF (`exhaustif=True`, cf. `_verifier_critere_stab_globale`) : bouton
+    manuel, un seul appel — le cout de verifier toutes les cases (permutation,
+    position) au lieu d'une seule est negligeable ici, et c'est la seule facon
+    de garantir que le taux affiche est bien le MAXIMUM reel sur toute la
+    chaine (le point le plus sollicite en contrainte elastique combinee n'est
+    pas forcement celui qui gouverne le flambement/deversement, cf. son
+    docstring)."""
     nom = params.get("modele") or ""
     chemin = MODEL_DIR / Path(nom).name
     if not chemin.exists():
@@ -679,7 +728,7 @@ def stabilite_globale_verifier(params: dict) -> dict:
         nuance = _nuance_acier(m.materials())
         resultat = m._result(refs["ELU"])
         lignes = [_verifier_critere_stab_globale(c, resultat, sections, nuance,
-                                                 coefficient_stabilite)
+                                                 coefficient_stabilite, exhaustif=True)
                  for c in criteres]
     return {"combinaison": refs["ELU"], "criteres": lignes}
 
@@ -710,7 +759,7 @@ def _stab_globale_pour_excel(chemin: Path, nom_critere: str, params: dict) -> di
         nuance = _nuance_acier(m.materials())
         resultat = m._result(refs["ELU"])
         return _verifier_critere_stab_globale(critere, resultat, sections, nuance,
-                                              coefficient_stabilite)
+                                              coefficient_stabilite, exhaustif=True)
 
 
 def ouvrir_excel_stab_globale(params: dict) -> dict:
@@ -1904,10 +1953,86 @@ class JobOptim:
         # optimisation) pour reconstruire les entrees du classeur SANS rouvrir
         # GSA. `nuance`, meme role, ajoutee a `job.meta` (cf. _extraire_optim).
         self.longueurs: dict[int, float] = {}
+        # {nom de section candidate: cout en kg} — l'ordonnee du graphique de
+        # l'onglet (cf. `_cout_candidat_optim`). Dict a part, renvoye ENTIER a
+        # chaque sondage comme `stab` : le cout n'est connu qu'APRES la
+        # verification de stabilite, donc apres l'envoi du candidat lui-meme
+        # (`job.candidats[depuis:]`, par tranche). None = rien a tracer.
+        self.couts: dict[str, float | None] = {}
 
 
 OPTIM_JOBS: dict[str, JobOptim] = {}
 OPTIM_JOBS_LOCK = threading.Lock()
+
+
+def _cout_candidat_optim(job: JobOptim, masse_kg: float, ligne: dict,
+                         stab: dict | None) -> float | None:
+    """Cout (`commun/opti/cout.py`) d'UN candidat de l'onglet Optimisation —
+    l'ordonnee de son graphique, pendant exact de `_CtxGlobal.cout` pour
+    l'Opt. globale (memes parametres `PARAMS_COUT`, meme normalisation).
+
+    `masse_kg` : masse du GROUPE avec la section essayee (masse lineique x
+    longueur totale de ses barres), pas celle du modele entier — c'est le
+    perimetre que cet onglet optimise, et donc la grandeur a laquelle le
+    graphique compare le depart. Un candidat qui verifie TOUT a K = 0, donc
+    un cout EXACTEMENT egal a cette masse ; des qu'un taux depasse, la
+    penalite lissee de `cout.py` le fait monter — d'autant plus vite que le
+    depassement est grand (c'est ce qui fait « exploser » les configurations
+    qui ne passent pas, au lieu de les laisser au niveau de leur seule masse).
+
+    Taux normalises PAR LEUR PROPRE COEFFICIENT (`taux / coefficient`), meme
+    raison que `_CtxGlobal.cout` : la penalite demarre a taux = 1 alors que le
+    verdict `ok` de l'appli demarre au coefficient de marge (souvent 0,9) —
+    sans cette normalisation, un candidat DEJA refuse afficherait un cout sans
+    aucune penalite.
+
+    Entrent dans le cout : l'ELU du groupe et des autres familles surveillees,
+    l'ELS global, la stabilite EC3 par barre (groupe + autres familles) quand
+    elle a ete verifiee, et — depuis le 12/10/2026 — la stabilite GLOBALE
+    (instab_bar_X, `stab["globales"]`), un terme par critere, meme convention
+    que l'Opt. globale.
+
+    Renvoie None si meme le taux ELU manque (analyse GSA en echec, section
+    introuvable) : il n'y a alors rien a tracer, le point est ecarte du
+    graphique plutot que dessine a une valeur inventee."""
+    if ligne.get("taux_elu") is None:
+        return None
+    coef_elu = job.coefficient or 1.0
+    coef_stab = job.coefficient_stabilite or 1.0
+    coef_els = job.coefficient_els or 1.0
+
+    taux_elu = [ligne["taux_elu"] / coef_elu]
+    if ligne.get("taux_elu_autres") is not None:
+        taux_elu.append(ligne["taux_elu_autres"] / coef_elu)
+
+    taux_stab: list[float] = []
+    if job.avec_stabilite and stab:
+        if stab.get("taux_stabilite") is not None:
+            taux_stab.append(stab["taux_stabilite"] / coef_stab)
+        autres = stab.get("autres") or {}
+        if autres.get("taux_stabilite") is not None:
+            taux_stab.append(autres["taux_stabilite"] / coef_stab)
+
+    taux_els = [ligne["taux_els"] / coef_els] if ligne.get("taux_els") is not None else []
+
+    taux_stab_glob = (_taux_stab_globale_normalises((stab.get("globales") or {}).get("resultats"))
+                      if job.avec_stab_globale and stab else [])
+
+    resultat = cout_configuration(masse_kg, taux_elu, taux_stab, taux_els, PARAMS_COUT,
+                                  taux_stab_glob)
+    return round(resultat["cout_kg"], 1)
+
+
+def _taux_stab_globale_normalises(resultats: list[dict] | None) -> list[float]:
+    """Taux des criteres de stabilite GLOBALE (sortie de
+    `_verifier_critere_stab_globale`, un dict par critere instab_bar_X),
+    chacun divise par SON seuil (`coefficient_effectif`) — la penalite de
+    `cout.py` demarre a 1, comme pour les autres taux. Les criteres en erreur
+    ou sans taux lisible sont ignores : ils rendent deja le verdict
+    indetermine, le cout n'a pas a inventer de valeur."""
+    return [r["taux_stabilite"] / (r.get("coefficient_effectif") or 1.0)
+            for r in (resultats or [])
+            if not r.get("erreur") and r.get("taux_stabilite") is not None]
 
 
 def _extraire_optim(job: JobOptim) -> None:
@@ -2086,6 +2211,17 @@ def _extraire_optim(job: JobOptim) -> None:
                     "aire_actuelle_m2": aire_actuelle,
                     "masse_actuelle_kg_m": round(masse_actuelle_kg_m, 2),
                     "longueur_totale_m": round(longueur_totale_m, 2),
+                    # plafond du graphique en COUT (cf. `_cout_candidat_optim`
+                    # et `dessinerGrapheOptim`) : la masse du groupe AVANT
+                    # optimisation. C'est exactement le cout de l'etat de
+                    # depart quand celui-ci verifie tout (K = 0 -> cout =
+                    # masse), le cas normal — on part d'une section jugee
+                    # bonne pour chercher plus leger. Si l'etat de depart ne
+                    # verifiait PAS, son vrai cout serait plus haut : le
+                    # plafond reste alors volontairement plus severe, ce qui
+                    # ne masque que des candidats deja au-dessus de la masse
+                    # actuelle (aucun interet pour un allegement).
+                    "cout_initial_kg": round(masse_actuelle_kg_m * longueur_totale_m, 1),
                     "feuille_catalogue": feuille, "forme": forme,
                     "nb_candidats": len(candidats_rows),
                     "nb_barres": len(elements), "nb_perm": nb_perm,
@@ -2157,6 +2293,7 @@ def _extraire_optim(job: JobOptim) -> None:
                             "combinaison_els": None, "noeud_gouvernant_els": None,
                             "verdict_elu_els": False,
                             "erreur": "Analyse GSA en échec avec cette section."})
+                        job.couts[row["nom"]] = None
                     ko_consecutifs += 1
                     if ko_consecutifs >= SEUIL_KO_CONSECUTIFS:
                         with job.lock:
@@ -2179,6 +2316,7 @@ def _extraire_optim(job: JobOptim) -> None:
                             "combinaison_els": None, "noeud_gouvernant_els": None,
                             "verdict_elu_els": False,
                             "erreur": "Section candidate introuvable après modification du modèle."})
+                        job.couts[row["nom"]] = None
                     ko_consecutifs += 1
                     if ko_consecutifs >= SEUIL_KO_CONSECUTIFS:
                         with job.lock:
@@ -2335,6 +2473,12 @@ def _extraire_optim(job: JobOptim) -> None:
                                 f"{SEUIL_KO_CONSECUTIFS} sections consécutives qui ne "
                                 "vérifient pas ELU/ELS — arrêt automatique (les plus "
                                 "légères ne feraient vraisemblablement pas mieux).")
+                            # cout AVANT de sortir : ce candidat-la ne verra pas
+                            # le calcul de fin de boucle, et il resterait sinon
+                            # le seul point sans ordonnee du graphique
+                            job.couts[row["nom"]] = _cout_candidat_optim(
+                                job, float(row["masse_kg_m"]) * longueur_totale_m,
+                                ligne, job.stab.get(row["nom"]))
                         break
 
                 # stabilite EC3 : seulement pour les candidats qui passent ELU
@@ -2499,12 +2643,18 @@ def _extraire_optim(job: JobOptim) -> None:
                 # les autres familles — leurs efforts changent eux aussi avec
                 # la redistribution. Resultat range a cote des precedents,
                 # sous la meme cle candidat (`job.stab[nom]["globales"]`),
-                # pour un seul sondage cote page.
+                # pour un seul sondage cote page. MEME case `stabilite_
+                # approfondie` que la stabilite par barre ci-dessus : coche,
+                # TOUTES les cases (permutation, position) de la chaine sont
+                # verifiees et la pire est retenue (le point le plus sollicite
+                # en contrainte ELU n'est pas forcement celui qui gouverne le
+                # flambement/deversement, cf. `_verifier_critere_stab_globale`).
                 if ligne["verdict_elu_els"] and job.avec_stab_globale and criteres_globales:
                     try:
                         resultats_g = [
-                            _verifier_critere_stab_globale(c, resultat, sections_c, nuance,
-                                                           job.coefficient_stabilite)
+                            _verifier_critere_stab_globale(
+                                c, resultat, sections_c, nuance, job.coefficient_stabilite,
+                                exhaustif=job.stabilite_approfondie)
                             for c in criteres_globales if exploitable_stab_globale(c)]
                         # « pire » = le plus au-dessus de SON PROPRE seuil (pas
                         # forcement le plus haut taux brut : chaque critere
@@ -2523,6 +2673,19 @@ def _extraire_optim(job: JobOptim) -> None:
                         with job.lock:
                             job.stab_erreur = str(exc)
                         traceback.print_exc()
+
+                # cout du candidat (ordonnee de son graphique) — EN DERNIER :
+                # il agrege l'ELU/l'ELS de `ligne` ET les taux de stabilite
+                # ranges juste au-dessus dans `job.stab[nom]`, qui n'existent
+                # pas avant. Range dans `job.couts` (renvoye ENTIER a chaque
+                # sondage, comme `job.stab`) et NON dans `ligne` : les
+                # candidats, eux, sont envoyes une seule fois, par tranche
+                # (`job.candidats[depuis:]`, cf. `optim_etat`) — une valeur
+                # ecrite sur `ligne` apres coup n'atteindrait jamais la page.
+                with job.lock:
+                    job.couts[row["nom"]] = _cout_candidat_optim(
+                        job, float(row["masse_kg_m"]) * longueur_totale_m,
+                        ligne, job.stab.get(row["nom"]))
 
         with job.lock:
             job.etat = "arrete" if job.stop.is_set() else "fini"
@@ -2598,7 +2761,11 @@ def optim_demarrer(params: dict) -> dict:
 
 def optim_etat(jid: str, depuis: int) -> dict:
     """Etat d'un job d'optimisation : nouveaux candidats depuis `depuis`,
-    stabilites connues, meta et statut."""
+    stabilites et couts connus, meta et statut.
+
+    `candidats` est INCREMENTAL (par tranche), `stab` et `couts` sont renvoyes
+    ENTIERS : les deux derniers se remplissent APRES l'envoi du candidat
+    auquel ils se rapportent (cf. `JobOptim.couts`)."""
     with OPTIM_JOBS_LOCK:
         job = OPTIM_JOBS.get(jid)
     if job is None:
@@ -2606,6 +2773,7 @@ def optim_etat(jid: str, depuis: int) -> dict:
     with job.lock:
         return {"candidats": job.candidats[depuis:], "recus": len(job.candidats),
                 "stab": {str(k): v for k, v in job.stab.items()},
+                "couts": {str(k): v for k, v in job.couts.items()},
                 "meta": job.meta, "etat": job.etat, "erreur": job.erreur,
                 "stab_fini": job.stab_fini, "stab_erreur": job.stab_erreur,
                 "arret_auto": job.arret_auto}
@@ -2976,8 +3144,9 @@ class _CtxGlobal:
             return []
         sections = sections_acier(self.m, fy_Pa=self.fy_force, source_av="gsa")
         resultat = self.m._result(self.refs["ELU"])
-        return [_verifier_critere_stab_globale(c, resultat, sections, self.nuance,
-                                               self.job.coefficient_stabilite)
+        return [_verifier_critere_stab_globale(
+                    c, resultat, sections, self.nuance, self.job.coefficient_stabilite,
+                    exhaustif=self.job.stabilite_approfondie)
                for c in self.criteres_globales if exploitable_stab_globale(c)]
 
     # ------------------------------------------- etat courant du modele
@@ -3254,9 +3423,10 @@ class _CtxGlobal:
         triplet permutation/position/element (cf. `commun/opti/extraction.py`,
         pense pour des etudes hors-ligne) : `_elu`/`_stabilite` la calculent
         deja pour classer les familles entre elles, aucun appel GSA/Excel
-        supplementaire ici. La stabilite GLOBALE (instab_bar_X) n'a pas de
-        terme dans `cout.py` : elle continue de gater `etat["ok"]`, mais pas
-        le cout."""
+        supplementaire ici. La stabilite GLOBALE (instab_bar_X) a son propre
+        terme depuis le 12/10/2026 (un taux par critere, normalise par SON
+        `coefficient_effectif`) : elle gate toujours `etat["ok"]`, et entre
+        desormais aussi dans le cout."""
         coef_elu = self.job.coefficient or 1.0
         coef_stab = self.job.coefficient_stabilite or 1.0
         coef_els = self.job.coefficient_els or 1.0
@@ -3266,8 +3436,9 @@ class _CtxGlobal:
                      for r in (stab or {}).get("par_famille", {}).values()]
                     if self.job.avec_stabilite else [])
         taux_els = [etat["taux_els"] / coef_els] if etat.get("taux_els") is not None else []
+        taux_stab_glob = _taux_stab_globale_normalises(etat.get("criteres_stab_globale"))
         resultat = cout_configuration(self.poids_perimetre_kg(), taux_elu, taux_stab,
-                                      taux_els, params)
+                                      taux_els, params, taux_stab_glob)
         return {"cout_kg": round(resultat["cout_kg"], 1)}
 
     def evaluer_configuration(self, genes: dict[int, dict | None],
@@ -3469,7 +3640,6 @@ GENETIQUE_DEFAUTS = {
     "mutation_pct": 15.0,    # probabilite de muter CHAQUE gene d'un enfant
     "croisement_pct": 90.0,  # probabilite de croiser deux parents (sinon clone)
 }
-PARAMS_COUT_GENETIQUE = ParametresCout()
 
 
 def _valider_genetique(params: dict | None) -> dict:
@@ -3552,7 +3722,7 @@ def _algo_genetique(ctx: _CtxGlobal) -> None:
     # essai a ce stade) : sert de PLAFOND au graphique cote page (app.js::
     # dessinerGrapheGlobal n'affiche jamais un individu plus cher que ca).
     etat0, _detail0, stab0 = ctx._evaluer_complet()
-    cout_initial = ctx.cout(etat0, stab0, PARAMS_COUT_GENETIQUE)["cout_kg"]
+    cout_initial = ctx.cout(etat0, stab0, PARAMS_COUT)["cout_kg"]
     with ctx.job.lock:
         ctx.job.meta["cout_initial_kg"] = cout_initial
 
@@ -3616,7 +3786,7 @@ def _algo_genetique(ctx: _CtxGlobal) -> None:
             "resume": " · ".join(
                 f"{ctx._par_id[sid]['nom']} = " + (row["nom"] if row else "origine")
                 for sid, row in genes.items()),
-            **ctx.evaluer_configuration(genes, PARAMS_COUT_GENETIQUE),
+            **ctx.evaluer_configuration(genes, PARAMS_COUT),
         }
         ctx.journaliser(ligne)
         return ligne

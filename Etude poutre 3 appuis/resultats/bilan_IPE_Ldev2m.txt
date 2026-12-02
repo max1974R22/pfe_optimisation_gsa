@@ -1,0 +1,7 @@
+Serie : IPE_Ldev2m (18 sections, 324 configurations, 0.07 s/analyse GSA)
+Admissibles : 86 / 324
+Composantes connexes (voisinage un cran) : 1, tailles [86]
+Minima locaux (boite +-1 cran sur les 2 familles) : 2
+    542.4 kg  F1=IPE400   F2=IPE80    composante 0  ELU 0.78  stab 0.90/0.74  ELS 33.6/4.8 mm  M_B 3 kNm
+    555.0 kg  F1=IPE360   F2=IPE330   composante 0  ELU 0.92  stab 0.85/0.98  ELS 27.9/1.7 mm  M_B 173 kNm
+Critere gouvernant : ELS (fleche L/200) 105, deversement / stabilite 133, admissible 86

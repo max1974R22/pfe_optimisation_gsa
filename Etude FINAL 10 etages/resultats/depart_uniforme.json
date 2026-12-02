@@ -1,0 +1,20 @@
+{
+ "design": [
+  184,
+  184,
+  184,
+  184,
+  184,
+  184,
+  184,
+  184,
+  184
+ ],
+ "section": "W920x420x368",
+ "masse_kg": 61242.85440000001,
+ "ok": true,
+ "motif": "plus legere section uniforme admissible",
+ "n_admissibles": 50,
+ "gouvernant": "F1 stab. membre",
+ "taux_max": 0.9343348732117962
+}
